@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+/*
+  Design tokens
+  - Calm, cool paper base; navigation recedes, the task (tables, drafts) carries the weight.
+  - Softer borders, fewer separators. One loud colour only: the evidence highlighter.
+*/
+@theme {
+  --color-paper: #f5f6f8;
+  --color-sunken: #eef0f3;
+  --color-surface: #ffffff;
+  --color-ink: #141b2d;
+  --color-ink-2: #2b3346;
+  --color-muted: #5d6677;
+  --color-faint: #8b93a3;
+  --color-line: #e7e9ee;
+  --color-line-strong: #d3d8e0;
+  --color-accent: #0f5e5c;
+  --color-accent-hover: #0b4b49;
+  --color-accent-soft: #e5f0ef;
+  --color-mark: #ffe58a;
+  --color-mark-soft: #fff8d9;
+  --color-go: #23784a;
+  --color-go-soft: #e6f3ec;
+  --color-hold: #9a6210;
+  --color-hold-soft: #fbf1df;
+  --color-stop: #a63d40;
+  --color-stop-soft: #f8e6e6;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-letter: "Source Serif 4 Variable", Georgia, serif;
+  --shadow-card: 0 1px 2px rgba(20, 27, 45, 0.04);
+  --shadow-pop: 0 8px 24px -8px rgba(20, 27, 45, 0.18), 0 1px 2px rgba(20, 27, 45, 0.06);
+}
+
+html { background: var(--color-paper); color: var(--color-ink); }
+body { font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+
+/* Evidence quotes read like a highlighter pass over a printed page */
+.mark {
+  background: linear-gradient(transparent 14%, var(--color-mark) 14%, var(--color-mark) 86%, transparent 86%);
+  padding: 0 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.letter { font-family: var(--font-letter); font-size: 16.5px; line-height: 1.7; color: var(--color-ink-2); }
+
+.tabular { font-variant-numeric: tabular-nums; }
+
+/* Keyboard hint chip */
+.kbd {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 4px;
+  border: 1px solid var(--color-line-strong); border-bottom-width: 2px; border-radius: 4px;
+  font-size: 11px; font-weight: 500; line-height: 1; color: var(--color-muted); background: var(--color-surface);
+}
+
+/* Table header: quiet, sticky */
+.th { position: sticky; top: 0; z-index: 1; background: var(--color-surface); font-size: 12px; font-weight: 500; color: var(--color-faint); text-align: left; }
+
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 6px; }
+
+::selection { background: var(--color-mark); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

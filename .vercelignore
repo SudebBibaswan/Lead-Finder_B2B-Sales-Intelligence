@@ -1,0 +1,8 @@
+node_modules
+.next
+.env*
+!.env.example
+outreach-settings.txt
+*.command
+*.tsbuildinfo
+.DS_Store

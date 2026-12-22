@@ -1,0 +1,43 @@
+# ---- Copy this file to outreach-settings.txt, then fill in your own values ----
+APP_URL=http://localhost:3000
+NEXT_PUBLIC_SUPABASE_URL=https://xxxx.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+CRON_SECRET=generate-a-long-random-string
+ALLOWED_EMAIL=you@example.com
+TEST_INBOX=you+test@example.com
+ALERT_EMAIL=you@example.com
+
+# ---- Paste your keys after the = sign ----
+# Supabase dashboard -> Project Settings -> API Keys -> service_role (secret)
+SUPABASE_SERVICE_ROLE_KEY=
+# aistudio.google.com -> Get API key
+GEMINI_API_KEY=
+# app.tavily.com -> API keys
+TAVILY_API_KEY=
+# hunter.io -> API
+HUNTER_API_KEY=
+
+# ---- Optional for the first run (needed for Gmail sending + calendar + alerts) ----
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+# Resend: create the account with the email that should receive test emails (your test inbox).
+RESEND_API_KEY=
+# Optional. Leave empty to send from onboarding@resend.dev (works without a domain).
+RESEND_FROM=
+# Optional: where replies to test emails go.
+RESEND_REPLY_TO=
+# Cal.com: Settings → Developer → API Keys, and your event's public link.
+CAL_API_KEY=
+CAL_BOOKING_URL=
+
+# ---- Zoho CRM (API console -> Server-based Application; redirect URI http://localhost:3000/api/zoho/callback) ----
+ZOHO_CLIENT_ID=
+ZOHO_CLIENT_SECRET=
+# India data centre by default; change if your Zoho account is elsewhere (e.g. https://accounts.zoho.com)
+ZOHO_ACCOUNTS_URL=https://accounts.zoho.in
+
+# ---- Safety (personal Gmail) ----
+# Live sending to real prospects stays locked until this is true
+LIVE_SENDING_ENABLED=false
+# Let the app read replies in your inbox (asks Google for read access). Off = send + calendar only.
+GOOGLE_READ_REPLIES=false

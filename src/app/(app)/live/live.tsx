@@ -56,24 +56,33 @@ export function Live({ initial }: { initial: LiveSnapshot }) {
     return () => clearInterval(t);
   }, [on]);
 
-  // Fewer than 3 companies ready: run one more qualification pass by itself.
-  const runPass = useCallback(async () => {
-    setPass({ busy: true, line: "Looking for more companies…" });
-    try {
-      const r = await post<{ stats: { added: number } }>("/api/pipeline/discover");
-      setPass({ busy: true, line: `Found ${r.stats.added} new companies. Researching and scoring them…` });
+  // Finish companies already in the queue, then look for new ones if there are still too few.
+  const runPass = useCallback(async (findNew: boolean) => {
+    setPass({ busy: true, line: "Working on the queue…" });
+    const drain = async () => {
       for (let i = 0; i < 20; i++) {
         const t = await post<{ processed: number; remaining: number }>("/api/pipeline/tick");
         setPass({ busy: true, line: `Researching and scoring, ${t.remaining} left` });
         if (!t.remaining || !t.processed) break;
       }
+    };
+    try {
+      await drain();
+      const ready = findNew ? 0 : ((await (await fetch("/api/live", { cache: "no-store" })).json()) as LiveSnapshot).companies.length;
+      if (ready < NEED) {
+        setPass({ busy: true, line: "Looking for more companies…" });
+        const r = await post<{ stats: { added: number } }>("/api/pipeline/discover");
+        setPass({ busy: true, line: `Found ${r.stats.added} new companies. Researching them…` });
+        await drain();
+      }
       setPass({ busy: false, line: "Qualification pass finished" });
     } catch (e) { setPass({ busy: false, line: (e as Error).message }); }
   }, []);
   const short = d.companies.length < NEED;
+  const waiting = d.queued > 0;
   useEffect(() => {
-    if (on && short && !passTried.current) { passTried.current = true; runPass(); }
-  }, [on, short, runPass]);
+    if (short && (on || waiting) && !passTried.current) { passTried.current = true; runPass(false); }
+  }, [on, short, waiting, runPass]);
 
   const readings = d.threads.flatMap((t) => t.messages.filter((m) => m.direction === "inbound").map((m) => ({ ...m, company: t.company })))
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
@@ -92,7 +101,7 @@ export function Live({ initial }: { initial: LiveSnapshot }) {
       <Counters d={d} />
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <Panel title="Companies that fit" aside={<span className="flex items-center gap-2 text-muted">{pass.line && <span role="status">{pass.line}</span>}<Button disabled={pass.busy} onClick={runPass}>{pass.busy && <Loader2 className="size-3.5 animate-spin" />}Find more</Button></span>}>
+        <Panel title="Companies that fit" aside={<span className="flex items-center gap-2 text-muted">{pass.line && <span role="status">{pass.line}</span>}<Button disabled={pass.busy} onClick={() => runPass(true)}>{pass.busy && <Loader2 className="size-3.5 animate-spin" />}Find more</Button></span>}>
           <Scroll>
             {d.companies.map((c) => (
               <div key={c.id} className="border-t border-line px-4 py-3">

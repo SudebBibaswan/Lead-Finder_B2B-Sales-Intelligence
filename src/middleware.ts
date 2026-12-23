@@ -1,11 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import { OPEN_ACCESS, OWNER_ONLY } from "@/lib/access";
 
 const PUBLIC = ["/auth/callback", "/api/cron"];
 
 export async function middleware(req: NextRequest) {
   const path = req.nextUrl.pathname;
   if (PUBLIC.some((p) => path.startsWith(p))) return NextResponse.next();
+
+  if (OPEN_ACCESS && path !== "/login" && !OWNER_ONLY.some((p) => path === p || path.startsWith(`${p}/`))) return NextResponse.next();
 
   // Local development on your own machine: no sign-in needed. Deployed builds always require it.
   if (process.env.NODE_ENV === "development" && ["localhost", "127.0.0.1"].includes(req.nextUrl.hostname)) {

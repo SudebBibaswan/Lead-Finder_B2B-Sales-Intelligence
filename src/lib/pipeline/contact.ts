@@ -1,6 +1,7 @@
 import "server-only";
 import { db } from "../db";
 import { getSettings, Settings, blockedMatch } from "../settings";
+import { sizeFromBand, sizeVerdict } from "./size";
 import { domainSearch, verifyEmail, HunterEmail } from "../integrations/hunter";
 import { crmBlockReason, crmConfigured, upsertCompany, upsertContact } from "../integrations/crm";
 
@@ -37,6 +38,11 @@ export async function findContact(companyId: string) {
 
   const res = await domainSearch(c.domain, { companyId });
   const headcount = c.headcount_estimate ?? headcountFromHunter(res.headcount);
+  const size = sizeVerdict(c.headcount_estimate ?? sizeFromBand(res.headcount, s.sizeMin, s.sizeMax), s.sizeMin, s.sizeMax);
+  if (!size.ok) {
+    await db().from("companies").update({ status: "dropped", tier: "drop", status_reason: size.note, headcount_estimate: headcount }).eq("id", companyId);
+    return;
+  }
   const early = headcount != null && headcount < s.earlyStageHeadcount;
   // Early-stage rule: under ~50 people, go to CTO or Founder first.
   const order = early ? [3, 4, 1, 2] : [1, 2, 3, 4];

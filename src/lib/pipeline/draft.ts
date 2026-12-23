@@ -11,6 +11,7 @@ Fixed rules (never break, whatever the examples say):
 - Open with one specific, timely observation about THEIR company taken from the evidence (the hook). No flattery.
 - Connect it to one concrete compliance pain (security questionnaires, SOC 2 / ISO 27001 audit prep, evidence collection).
 - One short sentence on what Sprinto does that fits. One low-pressure ask (a 15-minute call). No links, no attachments.
+- Name their company in the body at least once, spelled exactly as given.
 - 70–120 words. Plain text. First name greeting. No "I hope this finds you well". No exclamation marks.
 - Subject: 3–7 words, lowercase-ish, specific to them, not salesy.
 Past corrections from the Growth Lead are evidence of what they prefer; follow their patterns, not their exact sentences.`;

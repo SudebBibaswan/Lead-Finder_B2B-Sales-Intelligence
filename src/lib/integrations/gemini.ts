@@ -25,15 +25,20 @@ export async function geminiJSON<T>(opts: {
   temperature?: number;
   ctx?: Ctx;
   tag?: string;
+  /** Live replies: light model first, one try each, short timeout. */
+  fast?: boolean;
 }): Promise<T> {
   const first = opts.model || FAST_MODEL;
-  const chain = [first, ...FALLBACK_MODELS.filter((m) => m !== first)];
+  const chain = opts.fast
+    ? Array.from(new Set([FAST_MODEL, ...FALLBACK_MODELS, SMART_MODEL, FAST_MODEL]))
+    : [first, ...FALLBACK_MODELS.filter((m) => m !== first)];
   let last: unknown;
   for (const model of chain) {
     try {
       return await geminiOnce<T>({ ...opts, model });
     } catch (e) {
       last = e;
+      if (opts.fast) continue;
       if (!(e instanceof TransientError) && !/404|no longer available|not found/i.test(String(e))) throw e;
     }
   }
@@ -47,6 +52,7 @@ async function geminiOnce<T>(opts: {
   temperature?: number;
   ctx?: Ctx;
   tag?: string;
+  fast?: boolean;
 }): Promise<T> {
   const model = opts.model || FAST_MODEL;
   return withRetry(async (attempt) =>
@@ -54,7 +60,7 @@ async function geminiOnce<T>(opts: {
       `gemini.${opts.tag || "generate"}`,
       { model, prompt: opts.prompt.slice(0, 1500) },
       async () => {
-        const res = await fetch(`${BASE}/models/${model}:generateContent?key=${key()}`, { signal: AbortSignal.timeout(45_000),
+        const res = await fetch(`${BASE}/models/${model}:generateContent?key=${key()}`, { signal: AbortSignal.timeout(opts.fast ? 10_000 : 45_000),
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -75,6 +81,7 @@ async function geminiOnce<T>(opts: {
       (o) => o.tokens,
       attempt,
     ).then((o) => o.data),
+    opts.fast ? 1 : 3,
   );
 }
 

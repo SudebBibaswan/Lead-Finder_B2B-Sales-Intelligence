@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { getSettings } from "@/lib/settings";
+import { demoOn, getSettings, liveLocked } from "@/lib/settings";
 import { Nav } from "@/components/client";
 import { authClient } from "@/lib/supabase-auth";
 
@@ -22,7 +22,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             <div className="text-[11px] text-faint">for Sprinto</div>
           </div>
         </div>
-        <Nav counts={{ review: review || 0, attention: attention || 0 }} testMode={settings.testMode} />
+        <Nav counts={{ review: review || 0, attention: attention || 0 }} testMode={settings.testMode || liveLocked()} demoInbox={demoOn(settings) ? settings.demoInbox : null} />
         <div className="mt-auto hidden truncate px-2.5 pt-6 text-[11.5px] text-faint md:block">{auth.data.user?.email || "Local workspace"}</div>
       </aside>
       <main className="min-w-0 bg-paper px-5 py-6 md:px-10 md:py-9">

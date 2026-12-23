@@ -42,7 +42,7 @@ export async function syncCalBookings() {
     const co = (t.companies as unknown as { name?: string } | null)?.name || "the company";
     const crm = await updateCrm({ companyId: t.company_id, note: `Meeting booked via Cal.com for ${b.start}.`, deal: `${co} — Sprinto intro` });
     const state = { ...(t.state as AgentState), meeting_status: "confirmed" as const, crm_logged: crm === "ok", escalated: false, escalation_reason: null };
-    await db().from("threads").update({ state, needs_attention: false, last_message_at: new Date().toISOString() }).eq("id", t.id);
+    await db().from("threads").update({ state, needs_attention: crm === "queued", last_message_at: new Date().toISOString() }).eq("id", t.id);
     await db().from("companies").update({ status: "meeting", status_reason: null }).eq("id", t.company_id);
     await db().from("drafts").update({ status: "superseded" }).eq("thread_id", t.id).eq("status", "pending");
     await alert(`Meeting booked: ${co}`, [`Booked on Cal.com for ${new Date(b.start).toUTCString()}.`], `/conversations/${t.id}`);

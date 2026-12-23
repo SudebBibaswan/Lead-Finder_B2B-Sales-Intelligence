@@ -100,7 +100,7 @@ async function resolveDomain(name: string, context: string): Promise<string | nu
 }
 
 /** Rubric 1 (qualifying): stage, B2B software, funded recently. Returns null if it passes. */
-function rubric1(f: Found, allowed: string[], months: number): string | null {
+export function rubric1(f: Found, allowed: string[], months: number): string | null {
   if (!f.funding_stage || !allowed.includes(f.funding_stage)) return `Stage ${f.funding_stage || "unknown"} is outside ${allowed.join(", ")}`;
   if (f.is_b2b_software === false) return "Not B2B software";
   if (f.announced_date) {

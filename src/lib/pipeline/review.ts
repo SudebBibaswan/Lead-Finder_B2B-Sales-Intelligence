@@ -1,6 +1,6 @@
 import "server-only";
 import { db } from "../db";
-import { getSettings, liveLocked } from "../settings";
+import { getSettings, demoOn, liveLocked, type Settings } from "../settings";
 import { gmailSend, googleStatus } from "../integrations/google";
 import { sendTestEmail, alert } from "../integrations/resend";
 import { crmConfigured, logEmail } from "../integrations/crm";
@@ -27,11 +27,53 @@ function whyText(tags: string[], note?: string) {
   return [tags.length ? `Tags: ${tags.join(", ")}` : "", note ? `Note: ${note}` : ""].filter(Boolean).join(". ") || null;
 }
 
+/** Where an email really goes: the demo inbox in demo mode, your test inbox in test mode, otherwise the prospect. */
+function routeTo(s: Settings, email: string | null | undefined): { to: string; prefix: string; mode: "demo" | "test" | "live" } {
+  if (demoOn(s)) return { to: s.demoInbox.trim(), prefix: "", mode: "demo" };
+  if (s.testMode || liveLocked()) {
+    if (!s.testInbox) throw new Error("Test mode is on but no test inbox is set. Add one in Settings.");
+    return { to: s.testInbox, prefix: `[TEST → ${email}] `, mode: "test" };
+  }
+  if (!email) throw new Error("No recipient");
+  return { to: email, prefix: "", mode: "live" };
+}
+type Dest = ReturnType<typeof routeTo>;
+
+/** Never write to anyone on the never-contact list, whoever approved the draft. */
+async function assertNotSuppressed(email: string | null | undefined, domain: string | null | undefined) {
+  const keys = [email, domain].filter((x): x is string => !!x).map((x) => x.toLowerCase());
+  if (!keys.length) return;
+  const { data, error } = await db().from("suppression_list").select("email_or_domain").in("email_or_domain", keys);
+  if (error) throw new Error("Could not check the never-contact list, so nothing was sent.");
+  if (data?.length) throw new Error("This prospect asked not to be contacted, so nothing was sent.");
+}
+
+/** Demo mode only: send the agent's own reply to the demo inbox without a click. Not counted as a human review. */
+export async function autoSendReply(draftId: string) {
+  const s = await getSettings();
+  if (!demoOn(s)) throw new Error("Automatic replies are only allowed in demo mode.");
+  const { d, c, contact } = await load(draftId);
+  if (d.kind !== "reply") throw new Error("First emails always need your approval.");
+  // Claim it, so two overlapping checks can't send it twice.
+  const { data: claimed } = await db().from("drafts")
+    .update({ status: "approved", final_subject: d.subject, final_body: d.body, prompt_meta: { ...(d.prompt_meta || {}), auto: true } })
+    .eq("id", draftId).eq("status", "pending").select("id");
+  if (!claimed?.length) return { ok: false };
+  try {
+    await sendReply(d, c, contact, { subject: d.subject, body: d.body, tags: [] }, routeTo(s, contact?.email), s.senderName);
+    await db().from("drafts").update({ status: "sent" }).eq("id", draftId);
+    return { ok: true };
+  } catch (e) {
+    await db().from("drafts").update({ status: "failed", reject_reason: String((e as Error).message).slice(0, 300) }).eq("id", draftId);
+    throw e;
+  }
+}
+
 /** Approve (with or without edits): capture the correction, then send. */
 export async function approveDraft(draftId: string, dec: Decision) {
   const s = await getSettings();
-  if (liveLocked()) s.testMode = true; // safety lock: never email real prospects unless explicitly unlocked
   const { d, c, contact } = await load(draftId);
+  const dest = routeTo(s, contact?.email);
   const produced = `Subject: ${d.subject}\n\n${d.body}`;
   const sent = `Subject: ${dec.subject}\n\n${dec.body}`;
   const ratio = editRatio(produced, sent);
@@ -48,8 +90,8 @@ export async function approveDraft(draftId: string, dec: Decision) {
   });
 
   try {
-    if (d.kind === "outreach") await sendOutreach(d, c, contact, dec, s.testMode, s.testInbox, s.senderName);
-    else await sendReply(d, c, contact, dec, s.testMode, s.testInbox, s.senderName);
+    if (d.kind === "outreach") await sendOutreach(d, c, contact, dec, dest, s.senderName);
+    else await sendReply(d, c, contact, dec, dest, s.senderName);
     await db().from("drafts").update({ status: "sent" }).eq("id", draftId);
     return { ok: true, action };
   } catch (e) {
@@ -59,18 +101,20 @@ export async function approveDraft(draftId: string, dec: Decision) {
 }
 
 async function deliver(
-  a: { to: string; subject: string; body: string; fromName: string; threadId?: string | null; inReplyTo?: string | null; testMode: boolean; companyId: string },
+  a: { to: string; subject: string; body: string; fromName: string; threadId?: string | null; inReplyTo?: string | null; mode: Dest["mode"]; companyId: string },
 ) {
   const s = await getSettings();
   const since = new Date(); since.setHours(0, 0, 0, 0);
   const { count } = await db().from("messages").select("id", { count: "exact", head: true }).eq("direction", "outbound").gte("created_at", since.toISOString());
-  if ((count || 0) >= s.dailySendCap) throw new Error(`Daily send limit reached (${s.dailySendCap}). This protects your Gmail account; change it in Settings if needed.`);
+  const cap = a.mode === "demo" ? s.demoSendCap : s.dailySendCap;
+  if ((count || 0) >= cap) throw new Error(`Daily send limit reached (${cap}). This protects your Gmail account; change it in Settings if needed.`);
   const g = await googleStatus();
   if (g.connected) {
     const r = await gmailSend({ to: a.to, subject: a.subject, body: a.body, fromName: a.fromName, threadId: a.threadId, inReplyTo: a.inReplyTo }, { companyId: a.companyId });
     return { provider: "gmail", id: r.id, threadId: r.threadId };
   }
-  if (a.testMode) {
+  if (a.mode === "demo") throw new Error("Demo mode needs Gmail: Resend can't reach the demo inbox. Connect Google in Settings.");
+  if (a.mode === "test") {
     const r = await sendTestEmail(a.to, a.subject, a.body, { companyId: a.companyId });
     return { provider: "resend_test", id: r.id, threadId: null as string | null };
   }
@@ -79,12 +123,13 @@ async function deliver(
 
 async function sendOutreach(
   d: Row, c: Row, contact: Row | null, dec: Decision,
-  testMode: boolean, testInbox: string, fromName: string,
+  dest: Dest, fromName: string,
 ) {
   if (!contact?.email) throw new Error("No contact email");
-  if (testMode && !testInbox) throw new Error("Test mode is on but no test inbox is set. Add one in Settings.");
-  const to = testMode ? testInbox : contact.email;
-  const subject = testMode ? `[TEST → ${contact.email}] ${dec.subject}` : dec.subject;
+  await assertNotSuppressed(contact.email, c.domain);
+  const { to, mode } = dest;
+  const testMode = mode !== "live";
+  const subject = `${dest.prefix}${dec.subject}`;
 
   // Thread first, so the booking link can carry its id and the booking is matched to it later.
   const { data: thread } = await db().from("threads").insert({
@@ -92,13 +137,15 @@ async function sendOutreach(
   }).select().single();
   const s = await getSettings();
   let body = dec.body;
+  // The demo inbox can't tell companies apart unless the email names one.
+  if (mode === "demo" && !body.toLowerCase().includes(String(c.name).toLowerCase())) body = `${body.trimEnd()}\n\nP.S. This is about ${c.name}.`;
   if (calConfigured()) {
     const name = [contact.first_name, contact.last_name].filter(Boolean).join(" ") || null;
     body = withBookingLink(body, bookingLink({ threadId: thread!.id, email: to, name }), s.signature, s.meetingMinutes);
   }
   let r: Awaited<ReturnType<typeof deliver>>;
   try {
-    r = await deliver({ to, subject, body, fromName, testMode, companyId: c.id });
+    r = await deliver({ to, subject, body, fromName, mode, companyId: c.id });
   } catch (e) {
     await db().from("threads").delete().eq("id", thread!.id);
     throw e;
@@ -110,7 +157,7 @@ async function sendOutreach(
     intended_email: contact.email.toLowerCase(), subject, provider_message_id: r.id, gmail_thread_id: r.threadId, test_mode: testMode,
   });
   await db().from("drafts").update({ thread_id: thread!.id }).eq("id", d.id);
-  await db().from("companies").update({ status: "sent", status_reason: testMode ? "Sent to test inbox" : null }).eq("id", c.id);
+  await db().from("companies").update({ status: "sent", status_reason: mode === "demo" ? "Sent to the demo inbox" : testMode ? "Sent to test inbox" : null }).eq("id", c.id);
 
   if ((await crmConfigured()) && c.crm_account_id && contact.crm_contact_id) {
     try {
@@ -123,16 +170,16 @@ async function sendOutreach(
 
 async function sendReply(
   d: Row, c: Row, contact: Row | null, dec: Decision,
-  testMode: boolean, testInbox: string, fromName: string,
+  dest: Dest, fromName: string,
 ) {
   const { data: thread } = await db().from("threads").select("*").eq("id", d.thread_id).single();
   if (!thread) throw new Error("Thread not found");
   const state = thread.state as AgentState;
-  const to = testMode ? testInbox : contact?.email;
-  if (!to) throw new Error("No recipient");
+  const { to, mode } = dest;
   const { data: lastIn } = await db().from("messages").select("rfc_message_id").eq("thread_id", thread.id).eq("direction", "inbound").order("created_at", { ascending: false }).limit(1).maybeSingle();
 
   const action = d.pending_action as { type: string; start?: string; slots?: string[] } | null;
+  if (action?.type !== "close") await assertNotSuppressed(contact?.email, c.domain);
   let next: AgentState = { ...state, escalated: false, escalation_reason: null };
 
   // book_meeting runs BEFORE the confirmation goes out: if the invite fails we abort and don't confirm a time we can't hold.
@@ -152,21 +199,23 @@ async function sendReply(
   }
 
   let body = dec.body;
-  if (calConfigured() && next.meeting_status !== "confirmed") {
+  if (calConfigured() && next.meeting_status !== "confirmed" && action?.type !== "close" && action?.type !== "hold") {
     const s = await getSettings();
     const name = [contact?.first_name, contact?.last_name].filter(Boolean).join(" ") || null;
     body = withBookingLink(body, bookingLink({ threadId: thread.id, email: to, name }), s.signature, s.meetingMinutes);
   }
-  const r = await deliver({ to, subject: dec.subject, body, fromName, threadId: thread.gmail_thread_id, inReplyTo: lastIn?.rfc_message_id, testMode, companyId: c.id });
+  const r = await deliver({ to, subject: dec.subject, body, fromName, threadId: thread.gmail_thread_id, inReplyTo: lastIn?.rfc_message_id, mode, companyId: c.id });
   await db().from("messages").insert({ thread_id: thread.id, direction: "outbound", from_email: "me", body, gmail_message_id: r.provider === "gmail" ? r.id : null, processed: true });
 
-  if (next.meeting_status === "confirmed") {
+  let crmFailed = false;
+  if (action?.type === "book_meeting") {
     const crm = await updateCrm({ companyId: c.id, note: `Meeting booked for ${action!.start}.`, deal: `${c.name} — Sprinto intro` });
     next.crm_logged = crm === "ok";
+    crmFailed = crm === "queued";
     await db().from("companies").update({ status: "meeting", status_reason: null }).eq("id", c.id);
     await alert(`Meeting booked: ${c.name}`, [`Invite sent for ${new Date(action!.start!).toUTCString()}.`], `/conversations/${thread.id}`);
   }
-  await db().from("threads").update({ state: next, needs_attention: false, last_message_at: new Date().toISOString() }).eq("id", thread.id);
+  await db().from("threads").update({ state: next, needs_attention: crmFailed, last_message_at: new Date().toISOString() }).eq("id", thread.id);
 }
 
 /** Reject: capture it (disagreement = 100). Optionally redraft with the note. */

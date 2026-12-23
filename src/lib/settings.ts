@@ -7,6 +7,15 @@ export type Settings = {
   testMode: boolean;
   dailySendCap: number;
   testInbox: string;
+  /** Demo mode: every email goes to demoInbox, and the agent answers replies from it without approval. */
+  demoMode: boolean;
+  demoInbox: string;
+  demoStartedAt: string | null;
+  demoSendCap: number;
+  /** The only facts the agent may state when it answers a question by itself. */
+  replyFacts: string;
+  sizeMin: number;
+  sizeMax: number;
   senderName: string;
   senderTitle: string;
   signature: string;
@@ -42,6 +51,20 @@ export const DEFAULT_SETTINGS: Settings = {
   testMode: true,
   dailySendCap: 10,
   testInbox: process.env.TEST_INBOX || "",
+  demoMode: false,
+  demoInbox: "",
+  demoStartedAt: null,
+  demoSendCap: 40,
+  replyFacts: [
+    "Sprinto automates security compliance for SaaS companies: SOC 2, ISO 27001, GDPR and HIPAA.",
+    "It connects to the company's cloud stack, maps existing controls to the framework and collects evidence continuously.",
+    "Teams get audit-ready in weeks instead of months. Exact timing depends on their current setup.",
+    "An independent auditor does the audit itself; Sprinto prepares the company for it.",
+    "Pricing depends on company size and frameworks, so it is covered on the call. Never state a price or a discount.",
+    "The call is 30 minutes on Google Meet with the Growth Lead.",
+  ].join("\n"),
+  sizeMin: 50,
+  sizeMax: 200,
   senderName: "Growth Lead",
   senderTitle: "Growth, Sprinto",
   signature: "—\nGrowth Lead\nSprinto · sprinto.com",
@@ -116,6 +139,11 @@ export function blockedMatch(s: Settings, name: string | null | undefined, domai
     else if (n === b || n.replace(/[^a-z0-9]/g, "") === b.replace(/[^a-z0-9]/g, "")) return raw;
   }
   return null;
+}
+
+/** Demo mode is only active with a demo inbox set; otherwise the normal test-mode rules apply. */
+export function demoOn(s: Settings) {
+  return !!s.demoMode && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s.demoInbox || "");
 }
 
 /** Live sending stays off unless LIVE_SENDING_ENABLED=true is set in the settings file — protects a personal inbox. */

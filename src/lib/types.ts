@@ -20,7 +20,7 @@ export type Evidence = {
 export type SignalScore = { key: string; label: string; points: number; max: number; reason: string; quote?: string | null; url?: string | null };
 
 export type AgentState = {
-  reply_status: "no_reply" | "interested" | "not_interested" | "proposed_time" | "question" | "out_of_office" | "unsubscribe" | "other";
+  reply_status: "no_reply" | "interested" | "not_interested" | "proposed_time" | "question" | "out_of_office" | "unsubscribe" | "ambiguous" | "other";
   calendar_checked: boolean;
   times_proposed: string[];
   rejected_times: string[];

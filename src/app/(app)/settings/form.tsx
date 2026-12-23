@@ -40,7 +40,8 @@ export function SettingsForm({ initial, liveLocked }: { initial: Settings; liveL
   async function save() {
     setBusy(true); setMsg(null);
     try {
-      await post("/api/settings", s);
+      // Demo mode is switched on the Live page; don't overwrite it with this page's copy.
+      await post("/api/settings", { ...s, demoMode: undefined, demoStartedAt: undefined, demoInbox: undefined });
       setMsg("Saved");
       router.refresh();
     } catch (e) {
@@ -97,6 +98,7 @@ export function SettingsForm({ initial, liveLocked }: { initial: Settings; liveL
             <input className={input} value={r.patterns.join(", ")} onChange={(e) => set("ladder", s.ladder.map((x, j) => (j === i ? { ...x, patterns: e.target.value.split(",").map((p) => p.trim().toLowerCase()).filter(Boolean) } : x)))} />
           </Field>
         ))}
+        <Field label="Company size (people)" hint="Close misses are accepted. Far outside is dropped."><span className="flex items-center gap-2"><input className={`${input} w-20`} type="number" value={s.sizeMin} onChange={num("sizeMin")} /> to <input className={`${input} w-20`} type="number" value={s.sizeMax} onChange={num("sizeMax")} /></span></Field>
         <Field label="Early-stage headcount" hint="Below this, go to CTO or Founder first."><input className={input} type="number" value={s.earlyStageHeadcount} onChange={num("earlyStageHeadcount")} /></Field>
         <Field label="Never contact" hint="Competitors and excluded companies. One per line: a domain (vanta.com) or an exact company name.">
           <textarea className={input} rows={5} value={s.blockedCompanies.join("\n")} onChange={(e) => set("blockedCompanies", e.target.value.split("\n").map((x) => x.trim()).filter(Boolean))} />
@@ -109,6 +111,7 @@ export function SettingsForm({ initial, liveLocked }: { initial: Settings; liveL
       <Section title="Reply agent and calendar">
         <Field label="Timezone" hint="IANA name, e.g. Asia/Kolkata"><input className={input} value={s.timezone} onChange={(e) => set("timezone", e.target.value)} /></Field>
         <Field label="Working hours"><span className="flex items-center gap-2"><input className={`${input} w-20`} type="number" value={s.workdayStart} onChange={num("workdayStart")} /> to <input className={`${input} w-20`} type="number" value={s.workdayEnd} onChange={num("workdayEnd")} /></span></Field>
+        <Field label="Facts the agent may state" hint="Used when it answers a question by itself. One per line. It never states a price."><textarea className={input} rows={6} value={s.replyFacts} onChange={(e) => set("replyFacts", e.target.value)} /></Field>
         <Field label="Meeting length (minutes)"><input className={input} type="number" value={s.meetingMinutes} onChange={num("meetingMinutes")} /></Field>
         <Field label="Counter-proposal rounds" hint="After this many, the agent hands the thread to you."><input className={input} type="number" value={s.maxReplyRounds} onChange={num("maxReplyRounds")} /></Field>
       </Section>

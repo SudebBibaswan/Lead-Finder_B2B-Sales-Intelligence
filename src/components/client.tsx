@@ -3,7 +3,7 @@
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { useState, useTransition } from "react";
-import { Loader2, LayoutGrid, Building2, Inbox, MessagesSquare, LineChart, Settings, Play } from "lucide-react";
+import { Loader2, LayoutGrid, Building2, Inbox, MessagesSquare, LineChart, Settings, Play, Radio, ListChecks } from "lucide-react";
 import clsx from "clsx";
 
 export async function post<T = unknown>(url: string, body?: unknown): Promise<T> {
@@ -77,6 +77,7 @@ const NAV_GROUPS = [
     label: "Work",
     items: [
       { href: "/", label: "Overview", icon: LayoutGrid },
+      { href: "/live", label: "Live", icon: Radio },
       { href: "/review", label: "Review", icon: Inbox, countKey: "review", urgent: true },
       { href: "/conversations", label: "Conversations", icon: MessagesSquare, countKey: "attention", urgent: true },
       { href: "/companies", label: "Companies", icon: Building2 },
@@ -86,12 +87,13 @@ const NAV_GROUPS = [
     label: "System",
     items: [
       { href: "/learning", label: "Learning", icon: LineChart },
+      { href: "/tests", label: "Tests", icon: ListChecks },
       { href: "/settings", label: "Settings", icon: Settings },
     ],
   },
 ] as const;
 
-export function Nav({ counts, testMode }: { counts: Record<string, number>; testMode: boolean }) {
+export function Nav({ counts, testMode, demoInbox }: { counts: Record<string, number>; testMode: boolean; demoInbox?: string | null }) {
   const path = usePathname();
   return (
     <nav className="flex gap-4 overflow-x-auto md:flex-col md:gap-5" aria-label="Main">
@@ -125,7 +127,7 @@ export function Nav({ counts, testMode }: { counts: Record<string, number>; test
       ))}
       <div className={clsx("hidden items-start gap-2 rounded-[8px] px-2.5 py-2 text-[12px] leading-snug md:flex", testMode ? "bg-hold-soft text-hold" : "bg-go-soft text-go")}>
         <span className={clsx("mt-[5px] size-1.5 shrink-0 rounded-full", testMode ? "bg-hold" : "bg-go")} aria-hidden />
-        {testMode ? "Test mode: every email goes to your test inbox." : "Live: approved emails go to prospects."}
+        {demoInbox ? `Demo mode: every email goes to ${demoInbox}.` : testMode ? "Test mode: every email goes to your test inbox." : "Live: approved emails go to prospects."}
       </div>
     </nav>
   );

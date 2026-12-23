@@ -3,8 +3,9 @@ import { db } from "../db";
 import { getSettings } from "../settings";
 import { freeBusy, createEvent, googleStatus } from "../integrations/google";
 import { addNote, createDeal, crmConfigured } from "../integrations/crm";
-import { candidateSlots, overlaps } from "./time";
+import { candidateSlots, localParts, overlaps } from "./time";
 import { calConfigured } from "../integrations/cal";
+import { alert } from "../integrations/resend";
 import { PermanentError, TransientError } from "../log";
 
 /**
@@ -73,7 +74,10 @@ export async function checkCalendar(
 
   if (args.at) {
     const want = { start: new Date(args.at).toISOString(), end: new Date(Date.parse(args.at) + s.meetingMinutes * 60000).toISOString() };
-    const isBusy = busy.some((b) => overlaps(want, b));
+    // A past time, or one outside working hours, counts as busy so the agent offers real slots instead.
+    const p = localParts(new Date(args.at), s.timezone);
+    const outside = Date.parse(args.at) < Date.now() || p.weekday === "Sat" || p.weekday === "Sun" || p.h < s.workdayStart || p.h >= s.workdayEnd;
+    const isBusy = outside || busy.some((b) => overlaps(want, b));
     return { status: isBusy ? "busy" : "free", slots: picked };
   }
   return { status: picked.length ? "free" : "busy", slots: picked };
@@ -87,7 +91,7 @@ export async function bookMeeting(
   const end = new Date(Date.parse(a.start) + s.meetingMinutes * 60000).toISOString();
   const ev = await createEvent({
     summary: `Sprinto <> ${a.companyName}`,
-    description: `Intro call with ${a.contactName} (${a.companyName}). Booked by the outreach agent after approval.`,
+    description: `Intro call with ${a.contactName} (${a.companyName}). Booked by the outreach agent.`,
     start: a.start, end, attendees: [a.attendee], timeZone: s.timezone,
   }, { threadId: a.threadId, companyId: a.companyId });
   await db().from("meetings").insert({ thread_id: a.threadId, company_id: a.companyId, start_at: a.start, end_at: end, calendar_event_id: ev.id });
@@ -103,6 +107,7 @@ export async function updateCrm(
   const { data: ct } = await db().from("contacts").select("crm_contact_id").eq("company_id", a.companyId).eq("is_primary", true).limit(1).maybeSingle();
   if (!c?.crm_account_id) {
     await db().from("crm_pending").insert({ company_id: a.companyId, action: "note", payload: a, last_error: "Company not in Zoho CRM yet" });
+    if (a.deal) await crmAlert(a, "the company is not in Zoho CRM yet");
     return "queued";
   }
   try {
@@ -111,6 +116,12 @@ export async function updateCrm(
     return "ok";
   } catch (e) {
     await db().from("crm_pending").insert({ company_id: a.companyId, action: a.deal ? "note+deal" : "note", payload: a, last_error: String(e).slice(0, 300) });
+    if (a.deal) await crmAlert(a, String((e as Error)?.message || e).slice(0, 160));
     return "queued";
   }
+}
+
+/** A meeting exists but the CRM doesn't know: tell a person straight away. */
+async function crmAlert(a: { deal?: string | null }, why: string) {
+  await alert(`Log this meeting by hand: ${a.deal}`, ["The meeting is booked, but Zoho CRM was not updated.", why], "/settings");
 }

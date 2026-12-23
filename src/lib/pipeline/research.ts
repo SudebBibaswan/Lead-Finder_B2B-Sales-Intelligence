@@ -3,6 +3,7 @@ import { db } from "../db";
 import { getSettings, blockedMatch } from "../settings";
 import { tavilyExtract, tavilyMap, plainFetch, dedupeLines } from "../integrations/tavily";
 import { geminiJSON } from "../integrations/gemini";
+import { sizeVerdict, stageOutside } from "./size";
 import type { Evidence, SignalScore } from "../types";
 
 type Page = { url: string; text: string };
@@ -163,6 +164,17 @@ export async function research(companyId: string) {
     await finish(companyId, { status: "dropped", tier: "drop", status_reason: "Not B2B SaaS", evidence: ev, pages_fetched: [...fetched] });
     return;
   }
+  // Known size or stage far outside the ICP ends it here
+  const size = sizeVerdict(typeof ev.headcount?.value === "number" ? ev.headcount.value : null, s.sizeMin, s.sizeMax);
+  if (!size.ok) {
+    await finish(companyId, { status: "dropped", tier: "drop", status_reason: size.note, evidence: ev, pages_fetched: [...fetched], headcount_estimate: ev.headcount?.value });
+    return;
+  }
+  if (!c.funding_stage && stageOutside(ev.stage_signal?.value as string | null, s.allowedStages)) {
+    await finish(companyId, { status: "dropped", tier: "drop", status_reason: `Stage ${ev.stage_signal?.value} is outside ${s.allowedStages.join(", ")}`, evidence: ev, pages_fetched: [...fetched] });
+    return;
+  }
+  flags.push(size.note);
   // If-unanswered rules
   if (!answered(ev, "already_certified")) flags.push("Certification status unknown — treated as not certified");
   if (!answered(ev, "is_b2b_saas")) flags.push("B2B SaaS not confirmed — manual review");

@@ -166,7 +166,7 @@ function partText(p: Part): string {
 
 /** Strip quoted history so the agent only reads the new reply. */
 export function stripQuoted(t: string) {
-  const lines = t.split(/\r?\n/);
+  const lines = t.replace(/\r?\n(On [^\n]{5,200})\r?\n([^\n]{0,120}wrote:)/g, "\n$1 $2").split(/\r?\n/);
   const out: string[] = [];
   for (const l of lines) {
     if (/^On .+wrote:$/.test(l.trim()) || /^-{2,}\s*Original Message/i.test(l.trim()) || /^From: /.test(l)) break;
@@ -191,6 +191,26 @@ export async function gmailThread(threadId: string, ctx?: Ctx): Promise<GmailMsg
       text: stripQuoted(partText(m.payload)),
     };
   });
+}
+
+type RawMessage = { id: string; threadId: string; internalDate: string; payload: Part };
+
+/** Ids of recent messages from one sender (spam included). Not logged: the Live page calls it every few seconds. */
+export async function gmailListFrom(from: string): Promise<{ id: string; threadId: string }[]> {
+  const q = encodeURIComponent(`from:${from} newer_than:1d`);
+  const r = await g<{ messages?: { id: string; threadId: string }[] }>(
+    "GET", `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${q}&includeSpamTrash=true&maxResults=50`);
+  return r.messages || [];
+}
+
+export async function gmailMessage(id: string): Promise<GmailMsg & { threadId: string; subject: string }> {
+  const m = await g<RawMessage>("GET", `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`);
+  const h = m.payload.headers || [];
+  const get = (n: string) => h.find((x) => x.name.toLowerCase() === n.toLowerCase())?.value || null;
+  return {
+    id: m.id, threadId: m.threadId, from: get("From") || "", subject: get("Subject") || "",
+    messageIdHeader: get("Message-ID"), date: Number(m.internalDate), text: stripQuoted(partText(m.payload)),
+  };
 }
 
 // ---------------- Calendar ----------------

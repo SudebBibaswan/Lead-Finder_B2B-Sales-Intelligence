@@ -3,7 +3,7 @@ import { db } from "../db";
 import { getSettings, blockedMatch } from "../settings";
 import { tavilyExtract, tavilyMap, plainFetch, dedupeLines } from "../integrations/tavily";
 import { geminiJSON } from "../integrations/gemini";
-import { sizeVerdict, stageOutside } from "./size";
+import { hardStop, sizeVerdict, stageOutside } from "./size";
 import type { Evidence, SignalScore } from "../types";
 
 type Page = { url: string; text: string };
@@ -153,15 +153,9 @@ export async function research(companyId: string) {
 
   const flags: string[] = [];
   // Short-circuit outcomes
-  if (ev.already_certified?.value === true) {
-    await finish(companyId, {
-      status: "dropped", tier: "drop", status_reason: `Already certified: ${(ev.already_certified.certs || []).join(", ") || "named certification found"}`,
-      evidence: ev, pages_fetched: [...fetched],
-    });
-    return;
-  }
-  if (ev.is_b2b_saas?.value === false) {
-    await finish(companyId, { status: "dropped", tier: "drop", status_reason: "Not B2B SaaS", evidence: ev, pages_fetched: [...fetched] });
+  const stop = hardStop(ev);
+  if (stop) {
+    await finish(companyId, { status: "dropped", tier: "drop", status_reason: stop, evidence: ev, pages_fetched: [...fetched] });
     return;
   }
   // Known size or stage far outside the ICP ends it here

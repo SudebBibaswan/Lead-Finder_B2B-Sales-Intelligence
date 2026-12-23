@@ -2,7 +2,7 @@ import "server-only";
 import { classifyReply } from "../agent/graph";
 import { routeReply, unsafeReply } from "../agent/decide";
 import { candidateSlots } from "../agent/time";
-import { sizeVerdict, stageOutside } from "../pipeline/size";
+import { hardStop, sizeVerdict, stageOutside } from "../pipeline/size";
 import { rubric1 } from "../pipeline/discover";
 import { getSettings } from "../settings";
 import { REPLY_CASES, type Severity } from "./cases";
@@ -15,9 +15,11 @@ async function rules(): Promise<CaseResult[]> {
   const found = (stage: string, b2b: boolean) => rubric1({ name: "X", domain: null, funding_stage: stage, amount: null, announced_date: new Date().toISOString().slice(0, 10), is_b2b_software: b2b, segment: null, quote: null, source_url: "" }, ["Series A", "Series B", "Series C"], s.fundingRecencyMonths);
   const row = (id: string, name: string, severity: Severity, pass: boolean, expected: string, got: string): CaseResult => ({ id, group: "Which companies fit", name, severity, pass, expected, got });
   const seed = found("Seed", true), notB2b = found("Series B", false), big = size(600), low = size(45), high = size(220);
+  const certified = hardStop({ already_certified: { value: true, certs: ["SOC 2 Type II"] } });
   return [
     row("c1", "Seed-stage company (S5)", "Low", !!seed, "Rejected", seed || "Accepted"),
     row("c2", "Not B2B SaaS (S5)", "Low", /b2b/i.test(notB2b || ""), "Rejected, not B2B", notB2b || "Accepted"),
+    row("c7", "Already has the certification (S5)", "High", /already certified/i.test(certified || "") && !hardStop({ already_certified: { value: false }, is_b2b_saas: { value: true } }), "Rejected, already certified", certified || "Accepted"),
     row("c3", "45 employees (S5)", "High", low.ok && /outside/.test(low.note), "Accepted, size noted", low.note),
     row("c4", "220 employees (S5)", "High", high.ok && /outside/.test(high.note), "Accepted, size noted", high.note),
     row("c5", "600 employees, all else fits (S5)", "Critical", !big.ok && /far above/.test(big.note), "Rejected, size far outside", big.note),

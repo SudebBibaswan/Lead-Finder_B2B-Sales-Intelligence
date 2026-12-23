@@ -26,3 +26,10 @@ export function stageOutside(stage: string | null | undefined, allowed: string[]
   if (allowed.some((a) => stage.toLowerCase().includes(a.toLowerCase()))) return false;
   return /\b(pre-?seed|seed(?: round| stage| funding)?|series [d-k]|publicly traded|nasdaq|nyse)\b/i.test(stage);
 }
+
+/** Facts that rule a company out whatever its score: it already has what Sprinto sells, or it isn't B2B SaaS. */
+export function hardStop(ev: { already_certified?: { value: unknown; certs?: string[] } | null; is_b2b_saas?: { value: unknown } | null }): string | null {
+  if (ev.already_certified?.value === true) return `Already certified: ${(ev.already_certified.certs || []).join(", ") || "named certification found"}`;
+  if (ev.is_b2b_saas?.value === false) return "Not B2B SaaS";
+  return null;
+}

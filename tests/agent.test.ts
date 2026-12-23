@@ -6,14 +6,14 @@ vi.mock("@/lib/db", async () => ({ db: (await import("./fake-db")).db }));
 
 const INBOX = "prospect@demo.test";
 /** Every outside service, answered by this one fake. Nothing leaves the machine. */
-const net = { reads: {} as any, body: "", sent: [] as string[], invites: [] as any[], alerts: [] as string[], inbox: [] as any[], calendar: "ok", invite: "ok", gmail: "ok", zoho: "ok", freebusyCalls: 0, inviteCalls: 0, gemini: "ok" };
+const net = { reads: {} as any, evidence: {} as any, body: "", sent: [] as string[], invites: [] as any[], alerts: [] as string[], inbox: [] as any[], calendar: "ok", invite: "ok", gmail: "ok", zoho: "ok", freebusyCalls: 0, inviteCalls: 0, gemini: "ok" };
 
 vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
   const u = String(url), j = (o: any, status = 200) => new Response(JSON.stringify(o), { status });
   if (u.includes("generativelanguage")) {
     if (net.gemini === "down") return j({ error: "overloaded" }, 503);
     const sys = JSON.parse(init.body).systemInstruction.parts[0].text as string;
-    const out = sys.startsWith("You classify") ? net.reads : { body: net.body };
+    const out = String(init.body).includes("already_certified") ? net.evidence : sys.startsWith("You classify") ? net.reads : { body: net.body };
     return j({ candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] } }] });
   }
   if (u.includes("/messages/send")) {
@@ -26,6 +26,7 @@ vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
   if (one) return j(net.inbox.find((m) => m.id === one[1]));
   if (u.includes("/freeBusy")) { net.freebusyCalls++; return net.calendar === "ok" ? j({ calendars: { primary: { busy: [] } } }) : j({ error: "timeout" }, 503); }
   if (u.includes("/calendars/primary/events")) { net.inviteCalls++; if (net.invite !== "ok") return j({ error: "permissions revoked" }, 403); net.invites.push(JSON.parse(init.body)); return j({ id: "ev1", htmlLink: "x" }); }
+  if (u.includes("api.tavily.com")) return j({ results: [] });
   if (u.includes("api.resend.com")) { net.alerts.push(JSON.parse(init.body).subject); return j({ id: "a" }); }
   if (u.includes("zoho")) return net.zoho === "ok" ? j({ data: [{ code: "SUCCESS", status: "success", details: { id: "z" } }] }) : j({ error: "down" }, 400);
   throw new Error(`unexpected call: ${u}`);
@@ -40,7 +41,7 @@ const sync = async () => (await import("@/lib/agent/replies")).syncDemoReplies()
 beforeEach(() => {
   reset();
   Object.assign(net, { reads: {}, body: "", sent: [], invites: [], alerts: [], inbox: [], calendar: "ok", invite: "ok", gmail: "ok", zoho: "ok", gemini: "ok", freebusyCalls: 0, inviteCalls: 0 });
-  Object.assign(process.env, { GEMINI_API_KEY: "k", GOOGLE_READ_REPLIES: "true", RESEND_API_KEY: "k", ALLOWED_EMAIL: "me@me.test", ZOHO_CLIENT_ID: "z", ZOHO_CLIENT_SECRET: "z" });
+  Object.assign(process.env, { GEMINI_API_KEY: "k", TAVILY_API_KEY: "k", GOOGLE_READ_REPLIES: "true", RESEND_API_KEY: "k", ALLOWED_EMAIL: "me@me.test", ZOHO_CLIENT_ID: "z", ZOHO_CLIENT_SECRET: "z" });
   store.settings = [{ id: 1, data: { demoMode: true, demoInbox: INBOX } }];
   store.integrations = [
     { provider: "google", data: { access_token: "t", refresh_token: "r", expires_at: Date.now() + 9e6, email: "me@me.test" } },
@@ -203,6 +204,25 @@ describe("Session 5: four tools, four failure modes", () => {
     expect(thread().state.meeting_status).toBe("confirmed");
     expect(net.alerts.some((a) => a.startsWith("Log this meeting by hand"))).toBe(true);
     expect(thread().needs_attention).toBe(true);
+  });
+});
+
+describe("Session 5: remaining table rows", () => {
+  it("HIGH: an already certified company is rejected for that reason", async () => {
+    store.companies.push({ id: "c9", name: "Certified Co", domain: "certified.test", status: "discovered", funding_stage: "Series B", evidence: {} });
+    store.page_cache = [{ url: "https://certified.test", text: "We are SOC 2 Type II certified.", fetched_at: new Date().toISOString() }];
+    net.evidence = { already_certified: { value: true, certs: ["SOC 2 Type II"], quote: "SOC 2 Type II certified" }, is_b2b_saas: { value: true } };
+    await (await import("@/lib/pipeline/research")).research("c9");
+    const c = store.companies.find((x) => x.id === "c9")!;
+    expect(c.status).toBe("dropped");
+    expect(c.status_reason).toBe("Already certified: SOC 2 Type II");
+  });
+
+  it("LOW: no reply leaves the conversation as no_reply and sends nothing", async () => {
+    thread().created_at = new Date(Date.now() - 20 * 3600_000).toISOString();
+    expect((await sync()).errors).toEqual([]);
+    expect(thread().state.reply_status).toBe("no_reply");
+    expect(net.sent).toHaveLength(0);
   });
 });
 

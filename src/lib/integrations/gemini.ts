@@ -1,5 +1,5 @@
 import "server-only";
-import { logged, httpError, withRetry, TransientError } from "../log";
+import { logged, httpError, withRetry, PermanentError } from "../log";
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
 export const FAST_MODEL = process.env.GEMINI_MODEL_FAST || "gemini-3.5-flash-lite";
@@ -17,72 +17,80 @@ type Ctx = { companyId?: string | null; threadId?: string | null };
 /** Calls Gemini and returns parsed JSON. The prompt must describe the JSON shape. */
 const FALLBACK_MODELS = (process.env.GEMINI_MODEL_FALLBACKS || "gemini-3.5-flash,gemini-3.5-flash-lite").split(",").map((m) => m.trim()).filter(Boolean);
 
-/** Tries the requested model, then falls back to lighter models when Google reports overload (503/429). */
-export async function geminiJSON<T>(opts: {
+type Opts = {
   system: string;
   prompt: string;
   model?: string;
   temperature?: number;
   ctx?: Ctx;
   tag?: string;
-  /** Live replies: light model first, one try each, short timeout. */
+  /** Live replies: light model first, and the next model joins in after a few seconds. */
   fast?: boolean;
-}): Promise<T> {
+};
+
+/**
+ * Works down a list of models. The next one starts when the current one fails, or joins in when it is slow,
+ * and the first answer wins. So one overloaded or hanging model can't block a reply or a draft.
+ */
+export async function geminiJSON<T>(opts: Opts): Promise<T> {
   const first = opts.model || FAST_MODEL;
   const chain = opts.fast
-    ? Array.from(new Set([FAST_MODEL, ...FALLBACK_MODELS, SMART_MODEL, FAST_MODEL]))
-    : [first, ...FALLBACK_MODELS.filter((m) => m !== first)];
-  let last: unknown;
-  for (const model of chain) {
-    try {
-      return await geminiOnce<T>({ ...opts, model });
-    } catch (e) {
-      last = e;
-      if (opts.fast) continue;
-      if (!(e instanceof TransientError) && !/404|no longer available|not found/i.test(String(e))) throw e;
-    }
-  }
-  throw last;
+    ? [FAST_MODEL, FAST_MODEL, ...FALLBACK_MODELS.filter((m) => m !== FAST_MODEL), SMART_MODEL, FAST_MODEL]
+    : [first, ...FALLBACK_MODELS.filter((m) => m !== first), first, FAST_MODEL];
+  const joinAfter = opts.fast ? 3_500 : 15_000;
+  return new Promise<T>((resolve, reject) => {
+    let next = 0, running = 0, done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (fn: () => void) => { if (!done) { done = true; clearTimeout(timer); fn(); } };
+    const start = () => {
+      clearTimeout(timer);
+      if (done || next >= chain.length) return;
+      const model = chain[next++];
+      running++;
+      if (next < chain.length) timer = setTimeout(start, joinAfter);
+      geminiOnce<T>({ ...opts, model }, next).then(
+        (v) => finish(() => resolve(v)),
+        (e) => {
+          running--;
+          if (done) return;
+          // A bad key or bad request fails the same way on every model. A retired model doesn't.
+          if (e instanceof PermanentError && !/404|no longer available|not found/i.test(String(e))) return finish(() => reject(e));
+          if (next < chain.length) { clearTimeout(timer); timer = setTimeout(start, 400); }
+          else if (!running) finish(() => reject(e));
+        },
+      );
+    };
+    start();
+  });
 }
 
-async function geminiOnce<T>(opts: {
-  system: string;
-  prompt: string;
-  model?: string;
-  temperature?: number;
-  ctx?: Ctx;
-  tag?: string;
-  fast?: boolean;
-}): Promise<T> {
-  const model = opts.model || FAST_MODEL;
-  return withRetry(async (attempt) =>
-    logged(
-      `gemini.${opts.tag || "generate"}`,
-      { model, prompt: opts.prompt.slice(0, 1500) },
-      async () => {
-        const res = await fetch(`${BASE}/models/${model}:generateContent?key=${key()}`, { signal: AbortSignal.timeout(opts.fast ? 10_000 : 45_000),
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: opts.system }] },
-            contents: [{ role: "user", parts: [{ text: opts.prompt }] }],
-            // Gemini 3.x: Google recommends leaving temperature at its default.
-            generationConfig: { responseMimeType: "application/json" },
-          }),
-        });
-        const text = await res.text();
-        if (!res.ok) throw httpError("Gemini", res.status, text);
-        const json = JSON.parse(text);
-        const out: string = json?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join("") || "";
-        const tokens = json?.usageMetadata?.totalTokenCount || 0;
-        return { data: parseJSON<T>(out), tokens };
-      },
-      opts.ctx,
-      (o) => o.tokens,
-      attempt,
-    ).then((o) => o.data),
-    opts.fast ? 1 : 3,
+async function geminiOnce<T>(opts: Opts & { model: string }, attempt: number): Promise<T> {
+  const o = await logged(
+    `gemini.${opts.tag || "generate"}`,
+    { model: opts.model, prompt: opts.prompt.slice(0, 1500) },
+    async () => {
+      const res = await fetch(`${BASE}/models/${opts.model}:generateContent?key=${key()}`, { signal: AbortSignal.timeout(opts.fast ? 10_000 : 45_000),
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: opts.system }] },
+          contents: [{ role: "user", parts: [{ text: opts.prompt }] }],
+          // Gemini 3.x: Google recommends leaving temperature at its default.
+          generationConfig: { responseMimeType: "application/json" },
+        }),
+      });
+      const text = await res.text();
+      if (!res.ok) throw httpError("Gemini", res.status, text);
+      const json = JSON.parse(text);
+      const out: string = json?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join("") || "";
+      const tokens = json?.usageMetadata?.totalTokenCount || 0;
+      return { data: parseJSON<T>(out), tokens };
+    },
+    opts.ctx,
+    (x) => x.tokens,
+    attempt,
   );
+  return o.data;
 }
 
 function parseJSON<T>(s: string): T {

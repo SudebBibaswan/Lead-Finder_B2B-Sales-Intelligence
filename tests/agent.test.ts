@@ -155,6 +155,24 @@ describe("live reply loop", () => {
     expect(store.messages || []).toHaveLength(0);
   });
 
+  it("answers through the next model when the first one hangs or is overloaded", async () => {
+    const used: string[] = [];
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init: any) => {
+      const m = String(url).match(/models\/([^:]+):generate/)?.[1];
+      if (m) used.push(m);
+      if (m && used.length === 1) return new Response("{}", { status: 503 });
+      if (m && used.length === 2) return new Promise<Response>(() => {}); // never answers
+      return real(url, init);
+    });
+    net.evidence = {}; net.reads = { intent: "interested" };
+    try {
+      const { geminiJSON } = await import("@/lib/integrations/gemini");
+      expect(await geminiJSON({ system: "You classify", prompt: "x", fast: true })).toEqual({ intent: "interested" });
+    } finally { vi.stubGlobal("fetch", real); }
+    expect(new Set(used).size).toBeGreaterThan(1);
+  });
+
   it("tries again after the model was down, then answers", async () => {
     net.gemini = "down"; net.reads = { intent: "interested" };
     net.inbox = [mail("m1", "Yes, keen", { internalDate: String(Date.now() - 30_000) })];

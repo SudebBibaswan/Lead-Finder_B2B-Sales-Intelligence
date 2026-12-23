@@ -69,7 +69,7 @@ export function Live({ initial }: { initial: LiveSnapshot }) {
     try {
       await drain();
       const ready = findNew ? 0 : ((await (await fetch("/api/live", { cache: "no-store" })).json()) as LiveSnapshot).companies.length;
-      if (ready < NEED) {
+      if (findNew || (on && ready < NEED)) {
         setPass({ busy: true, line: "Looking for more companies…" });
         const r = await post<{ stats: { added: number } }>("/api/pipeline/discover");
         setPass({ busy: true, line: `Found ${r.stats.added} new companies. Researching them…` });
@@ -77,11 +77,11 @@ export function Live({ initial }: { initial: LiveSnapshot }) {
       }
       setPass({ busy: false, line: "Qualification pass finished" });
     } catch (e) { setPass({ busy: false, line: (e as Error).message }); }
-  }, []);
+  }, [on]);
   const short = d.companies.length < NEED;
   const waiting = d.queued > 0;
   useEffect(() => {
-    if (short && (on || waiting) && !passTried.current) { passTried.current = true; runPass(false); }
+    if ((waiting || (short && on)) && !passTried.current) { passTried.current = true; runPass(false); }
   }, [on, short, waiting, runPass]);
 
   const readings = d.threads.flatMap((t) => t.messages.filter((m) => m.direction === "inbound").map((m) => ({ ...m, company: t.company })))

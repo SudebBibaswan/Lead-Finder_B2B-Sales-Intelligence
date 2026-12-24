@@ -63,8 +63,18 @@ export function ScoreBar({ signals, score, tier, compact, bare }: { signals: Sig
   );
 }
 
+/** Points taken off after the signals are added up. The pipeline takes 10 when no page confirms the funding stage. */
+export function deduction(signals: SignalScore[] | null, score: number | null, flags?: string[] | null) {
+  if (score == null || !signals?.length) return null;
+  const points = score - signals.reduce((t, s) => t + s.points, 0);
+  if (!points) return null;
+  return { points, text: `${points < 0 ? "−" : "+"}${Math.abs(points)}`, why: flags?.some((x) => x.startsWith("Stage not confirmed")) ? "Stage not confirmed" : "Adjustment" };
+}
+
 /** Each signal with its points, the reason, and the words on the page that back it up. */
-export function SignalList({ signals, dense }: { signals: SignalScore[]; dense?: boolean }) {
+export function SignalList({ signals, score, flags, dense }: { signals: SignalScore[]; score: number | null; flags?: string[] | null; dense?: boolean }) {
+  const off = deduction(signals, score, flags);
+  const row = cx("flex items-center justify-between border-t border-line", dense ? "py-2.5" : "px-4 py-3 md:px-5");
   return (
     <ul>
       {signals.map((s) => (
@@ -78,6 +88,8 @@ export function SignalList({ signals, dense }: { signals: SignalScore[]; dense?:
           {s.points > 0 && s.quote && <div className="mt-1.5"><Quote text={s.quote} url={s.url} /></div>}
         </li>
       ))}
+      {off && <li className={row}><span className="font-medium">{off.why}</span><span className="tabular text-[13px] font-semibold text-stop">{off.text}</span></li>}
+      {score != null && <li className={row}><span className="font-semibold">Total</span><span className="tabular text-[13px] text-muted"><b className="text-[15px] font-semibold text-ink">{score}</b>/{signals.reduce((t, s) => t + s.max, 0)}</span></li>}
     </ul>
   );
 }

@@ -106,8 +106,8 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-5">
-          <Panel title="Why this score">
-            {signals.length ? <div className="border-t border-line"><SignalList signals={signals} /></div> : <Empty title="Not scored yet">The agent scores a company after reading its site.</Empty>}
+          <Panel title="ICP score breakdown">
+            {signals.length ? <div className="border-t border-line"><SignalList signals={signals} score={c.score} flags={ev.flags} /></div> : <Empty title="Not scored yet">The agent scores a company after reading its site.</Empty>}
           </Panel>
 
           <Panel title="What the agent checked" aside={<span className="text-muted">{(c.pages_fetched || []).length} pages read, updated {format(new Date(c.updated_at), "d MMM")}</span>}>

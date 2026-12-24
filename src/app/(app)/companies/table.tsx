@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronUp, Download, Search, X } from "lucide-react";
 import { ActionButton, Button } from "@/components/client";
-import { Empty, LinkButton, Pill, Quote, ScoreBar, SignalList, SourceLink, StatusPill, cx, fit } from "@/components/ui";
+import { Empty, LinkButton, Pill, Quote, ScoreBar, SignalList, SourceLink, StatusPill, cx, deduction, fit } from "@/components/ui";
 import type { Evidence, SignalScore } from "@/lib/types";
 
 export type Row = {
@@ -22,11 +22,13 @@ const VIEWS: Record<string, { label: string; statuses: string[] | null }> = {
   dropped: { label: "Dropped", statuses: ["dropped", "rejected"] },
 };
 const FITS = [["qualify", "Strong fit"], ["review", "Possible fit"], ["drop", "Weak fit"]] as const;
-type SortKey = "score" | "name" | "updated";
+/** "s:<key>" sorts by the points of one scoring signal. */
+type SortKey = "score" | "name" | "updated" | `s:${string}`;
 const PAGE = 50;
 
 const primary = (r: Row) => r.contacts?.find((c) => c.is_primary) || r.contacts?.[0] || null;
 const person = (c: ReturnType<typeof primary>) => [c?.first_name, c?.last_name].filter(Boolean).join(" ");
+const points = (r: Row, key: string) => r.signals?.find((s) => s.key === key)?.points;
 const day = (iso: string) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(iso));
 
 export function CompanyTable({ rows }: { rows: Row[] }) {
@@ -40,6 +42,7 @@ export function CompanyTable({ rows }: { rows: Row[] }) {
   const f = {
     view: VIEWS[params.get("view") || ""] ? params.get("view")! : "all",
     q: params.get("q") || "", stage: params.get("stage") || "", fit: params.get("fit") || "", contact: params.get("contact") || "",
+    show: params.get("show") === "scores" ? "scores" : "details",
     sort: (params.get("sort") || "updated") as SortKey, dir: params.get("dir") === "asc" ? "asc" : "desc",
   };
   const set = useCallback((patch: Record<string, string>) => {
@@ -53,6 +56,12 @@ export function CompanyTable({ rows }: { rows: Row[] }) {
   const [openId, setOpenId] = useState<string | null>(null);
 
   const stages = useMemo(() => Array.from(new Set(rows.map((r) => r.funding_stage).filter(Boolean) as string[])).sort(), [rows]);
+  // The rubric can change in Settings, so the columns come from the scores themselves.
+  const signals = useMemo(() => {
+    const m = new Map<string, { key: string; label: string; max: number }>();
+    for (const r of rows) for (const s of r.signals || []) if (!m.has(s.key)) m.set(s.key, { key: s.key, label: s.label, max: s.max });
+    return Array.from(m.values());
+  }, [rows]);
   // Everything except the view tabs, so each tab can show how many it holds right now.
   const matching = useMemo(() => {
     const t = f.q.trim().toLowerCase();
@@ -71,6 +80,11 @@ export function CompanyTable({ rows }: { rows: Row[] }) {
         if (a.score == null || b.score == null) return Number(a.score == null) - Number(b.score == null); // unscored always last
         return s * (a.score - b.score);
       }
+      if (f.sort.startsWith("s:")) {
+        const x = points(a, f.sort.slice(2)), y = points(b, f.sort.slice(2));
+        if (x == null || y == null) return Number(x == null) - Number(y == null);
+        return s * (x - y) || (b.score ?? 0) - (a.score ?? 0);
+      }
       return s * a.updated_at.localeCompare(b.updated_at);
     });
   }, [matching, f.view, f.sort, f.dir]);
@@ -88,8 +102,8 @@ export function CompanyTable({ rows }: { rows: Row[] }) {
     const on = f.sort === key;
     const Icon = !on ? ArrowUpDown : f.dir === "asc" ? ArrowUp : ArrowDown;
     return (
-      <button onClick={() => set({ sort: key, dir: on ? (f.dir === "asc" ? "desc" : "asc") : key === "name" ? "asc" : "desc" })} className={cx("-mx-1.5 inline-flex h-7 items-center gap-1 rounded-[6px] px-1.5 hover:bg-sunken hover:text-ink", on && "text-ink")}>
-        {label}<Icon className={cx("size-3.5", !on && "opacity-50")} aria-hidden />
+      <button onClick={() => set({ sort: key, dir: on ? (f.dir === "asc" ? "desc" : "asc") : key === "name" ? "asc" : "desc" })} className={cx("-mx-1.5 inline-flex min-h-7 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-left hover:bg-sunken hover:text-ink", on && "text-ink")}>
+        {label}<Icon className={cx("size-3.5 shrink-0", !on && "opacity-50")} aria-hidden />
       </button>
     );
   }
@@ -122,7 +136,12 @@ export function CompanyTable({ rows }: { rows: Row[] }) {
         <Select label="Funding stage" value={f.stage} onChange={(v) => set({ stage: v })} options={[["", "Any stage"], ...stages.map((s) => [s, s] as [string, string])]} />
         <Select label="Fit" value={f.fit} onChange={(v) => set({ fit: v })} options={[["", "Any fit"], ...FITS.map(([k, l]) => [k, l] as [string, string])]} />
         <Select label="Contact" value={f.contact} onChange={(v) => set({ contact: v })} options={[["", "Any contact"], ["yes", "Has a contact"], ["no", "No contact yet"]]} />
-        <Button className="md:ml-auto" disabled={!list.length} onClick={() => exportCsv(list)} title="Download the companies shown below"><Download className="size-4" aria-hidden />Export CSV</Button>
+        <div role="group" aria-label="What the list shows" className="col-span-2 flex rounded-[10px] bg-sunken p-1 max-md:order-last md:ml-auto">
+          {([["details", "Details"], ["scores", "Score breakdown"]] as const).map(([k, l]) => (
+            <button key={k} aria-pressed={f.show === k} onClick={() => set({ show: k === "scores" ? k : "", ...(k === "details" && f.sort.startsWith("s:") ? { sort: "", dir: "" } : {}) })} className={cx("h-9 flex-1 rounded-[7px] px-3 text-[14px] font-medium whitespace-nowrap md:h-7 md:text-[13px]", f.show === k ? "bg-surface text-ink shadow-[var(--shadow-card)]" : "text-muted hover:text-ink")}>{l}</button>
+          ))}
+        </div>
+        <Button disabled={!list.length} onClick={() => exportCsv(list, signals)} title="Download the companies shown below"><Download className="size-4" aria-hidden />Export CSV</Button>
       </div>
 
       <div className="mb-3 flex min-h-8 flex-wrap items-center gap-2 text-[13px] text-muted">
@@ -145,12 +164,45 @@ export function CompanyTable({ rows }: { rows: Row[] }) {
         ) : (
           <>
             {/* Desktop: a table to compare in */}
+            {f.show === "scores" ? (
+            <div className="hidden max-h-[calc(100dvh-290px)] min-h-[320px] overflow-auto md:block">
+              <table className="w-full min-w-[960px] text-[14px]">
+                <caption className="sr-only">Points each company got for every part of its ICP score</caption>
+                <thead>
+                  <tr>
+                    <th scope="col" className="th left-0 !z-[2] border-b border-line px-5 py-2 align-bottom" aria-sort={ariaSort("name")}>{sortBtn("name", "Company")}</th>
+                    <th scope="col" className="th border-b border-line px-3 py-2 align-bottom" aria-sort={ariaSort("score")}>{sortBtn("score", "ICP score")}</th>
+                    {signals.map((s) => (
+                      <th key={s.key} scope="col" className="th w-[118px] border-b border-line px-3 py-2 align-bottom" aria-sort={ariaSort(`s:${s.key}`)}>{sortBtn(`s:${s.key}`, s.label)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.slice(0, limit).map((r) => {
+                    const off = deduction(r.signals, r.score, r.evidence?.flags);
+                    return (
+                    <tr key={r.id} onClick={(e) => { if (!(e.target as HTMLElement).closest("a,button")) setOpenId(r.id); }} className={cx("group cursor-pointer border-b border-line transition-colors duration-100 last:border-0", r.id === openId ? "bg-accent-soft" : "hover:bg-paper")}>
+                      <th scope="row" className={cx("sticky left-0 z-[1] max-w-[220px] px-5 py-2.5 text-left font-normal", r.id === openId ? "bg-accent-soft" : "bg-surface group-hover:bg-paper")}>
+                        <button onClick={() => setOpenId(r.id)} className="text-left font-medium text-ink underline-offset-2 hover:underline">{r.name}</button>
+                      </th>
+                      <td className="px-3 py-2.5 whitespace-nowrap">{r.score == null ? <span className="text-[13px] text-faint">Not scored</span> : <><span className="tabular text-[15px] font-semibold">{r.score}</span><span className="text-[13px] text-muted">/100</span><div className="text-[13px] text-muted">{fit(r.score, r.tier).label}</div>{off && <div className="text-[13px] text-stop">{off.text}, {off.why.toLowerCase()}</div>}</>}</td>
+                      {signals.map(({ key }) => {
+                        const s = r.signals?.find((x) => x.key === key);
+                        return <td key={key} className="px-3 py-2.5" title={s?.reason}>{s ? <Points s={s} /> : <span className="text-faint"><span aria-hidden>–</span><span className="sr-only">Not scored</span></span>}</td>;
+                      })}
+                    </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            ) : (
             <div className="hidden max-h-[calc(100dvh-290px)] min-h-[320px] overflow-auto md:block">
               <table className="w-full min-w-[820px] text-[14px]">
                 <thead>
                   <tr>
                     <th scope="col" className="th border-b border-line px-5 py-2" aria-sort={ariaSort("name")}>{sortBtn("name", "Company")}</th>
-                    <th scope="col" className="th border-b border-line px-3 py-2" aria-sort={ariaSort("score")}>{sortBtn("score", "Fit score")}</th>
+                    <th scope="col" className="th border-b border-line px-3 py-2" aria-sort={ariaSort("score")}>{sortBtn("score", "ICP score")}</th>
                     <th scope="col" className="th border-b border-line px-3 py-2">Funding</th>
                     <th scope="col" className="th border-b border-line px-3 py-2">Decision-maker</th>
                     <th scope="col" className="th border-b border-line px-3 py-2">Status</th>
@@ -177,17 +229,25 @@ export function CompanyTable({ rows }: { rows: Row[] }) {
                 </tbody>
               </table>
             </div>
+            )}
             {/* Phone: the same facts as cards */}
             <ul className="md:hidden">
               {list.slice(0, limit).map((r) => {
                 const c = primary(r);
+                const off = deduction(r.signals, r.score, r.evidence?.flags);
                 return (
                   <li key={r.id} className="border-b border-line last:border-0">
                     <button onClick={() => setOpenId(r.id)} className="block w-full px-4 py-3.5 text-left">
                       <span className="flex items-start justify-between gap-3"><span className="min-w-0 text-[16px] font-medium">{r.name}</span><StatusPill status={r.status} /></span>
                       <span className="block text-[13px] text-muted">{[r.funding_stage, r.funding_amount, r.segment].filter(Boolean).join(" · ") || r.domain}</span>
                       <span className="mt-2 block"><ScoreBar compact signals={r.signals || []} score={r.score} tier={r.tier} /></span>
-                      {(c || r.status_reason) && <span className="mt-1.5 line-clamp-2 text-[13px] text-muted">{r.status_reason || [person(c), c?.position].filter(Boolean).join(", ")}</span>}
+                      {f.show === "scores" && !!r.signals?.length && (
+                        <span className="mt-2.5 grid gap-1.5">
+                          {r.signals.map((s) => <span key={s.key} className="flex items-center gap-3 text-[13px]"><span className="min-w-0 flex-1 text-muted">{s.label}</span><Points s={s} inline /></span>)}
+                          {off && <span className="flex justify-between text-[13px]"><span className="text-muted">{off.why}</span><span className="tabular font-semibold text-stop">{off.text}</span></span>}
+                        </span>
+                      )}
+                      {f.show === "details" && (c || r.status_reason) && <span className="mt-1.5 line-clamp-2 text-[13px] text-muted">{r.status_reason || [person(c), c?.position].filter(Boolean).join(", ")}</span>}
                     </button>
                   </li>
                 );
@@ -200,6 +260,16 @@ export function CompanyTable({ rows }: { rows: Row[] }) {
 
       <Peek row={open} onClose={() => setOpenId(null)} onPrev={idx > 0 ? () => setOpenId(list[idx - 1].id) : undefined} onNext={idx >= 0 && idx < list.length - 1 ? () => setOpenId(list[idx + 1].id) : undefined} />
     </>
+  );
+}
+
+/** One signal's points out of its maximum. */
+function Points({ s, inline }: { s: SignalScore; inline?: boolean }) {
+  return (
+    <span className={cx("flex", inline ? "flex-row-reverse items-center gap-3" : "flex-col gap-1")}>
+      <span className={cx("tabular text-[13px] text-muted", inline && "w-10 text-right")}><b className="text-[14px] font-semibold text-ink">{s.points}</b>/{s.max}</span>
+      <span className="h-1.5 w-16 overflow-hidden rounded-[2px] bg-sunken" aria-hidden><span className="block h-full bg-accent" style={{ width: `${(s.points / s.max) * 100}%` }} /></span>
+    </span>
   );
 }
 
@@ -276,8 +346,8 @@ function Peek({ row, onClose, onPrev, onNext }: { row: Row | null; onClose: () =
               <div className="col-span-2"><dt className="text-[13px] text-muted">Decision-maker</dt><dd>{c ? <>{[person(c), c.position].filter(Boolean).join(", ")}{c.email && <span className="block text-[13px] text-muted [overflow-wrap:anywhere]">{c.email}{c.verification ? `, ${c.verification === "valid" ? "verified" : c.verification === "manual" ? "added by you" : c.verification.replace("_", " ")}` : ""}</span>}</> : "Not found yet"}</dd></div>
             </dl>
 
-            <h3 className="mt-4 text-[15px] font-semibold">Why this score</h3>
-            {signals.length ? <><div className="my-2"><ScoreBar signals={row.signals || []} score={row.score} tier={row.tier} /></div><SignalList dense signals={signals} /></> : <p className="mt-1 text-muted">Not scored yet. The agent scores a company after reading its site.</p>}
+            <h3 className="mt-4 text-[15px] font-semibold">ICP score breakdown</h3>
+            {signals.length ? <><div className="my-2"><ScoreBar signals={row.signals || []} score={row.score} tier={row.tier} /></div><SignalList dense signals={signals} score={row.score} flags={ev.flags} /></> : <p className="mt-1 text-muted">Not scored yet. The agent scores a company after reading its site.</p>}
             {ev.funding?.quote && <><h3 className="mt-4 mb-1 text-[15px] font-semibold">Where it was found</h3><Quote text={ev.funding.quote} url={ev.funding.url} /></>}
           </div>
 
@@ -295,10 +365,10 @@ function Peek({ row, onClose, onPrev, onNext }: { row: Row | null; onClose: () =
 }
 
 /** Values starting with = + - @ would run as formulas in a spreadsheet, so they get a leading apostrophe. */
-function exportCsv(list: Row[]) {
-  const cell = (v: unknown) => { const s = String(v ?? ""); return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
-  const head = ["Company", "Domain", "Segment", "Stage", "Amount", "Score", "Fit", "Status", "Reason", "Contact", "Title", "Email", "Email check"];
-  const body = list.map((r) => { const c = primary(r); return [r.name, r.domain, r.segment, r.funding_stage, r.funding_amount, r.score, r.score == null ? "" : fit(r.score, r.tier).label, r.status, r.status_reason, person(c), c?.position, c?.email, c?.verification]; });
+function exportCsv(list: Row[], signals: { key: string; label: string; max: number }[]) {
+  const cell = (v: unknown) => { const s = String(v ?? ""); return `"${(typeof v !== "number" && /^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
+  const head = ["Company", "Domain", "Segment", "Stage", "Amount", "ICP score", ...signals.map((s) => `${s.label} (of ${s.max})`), "Points taken off", "Fit", "Status", "Reason", "Contact", "Title", "Email", "Email check"];
+  const body = list.map((r) => { const c = primary(r); return [r.name, r.domain, r.segment, r.funding_stage, r.funding_amount, r.score, ...signals.map((s) => points(r, s.key)), deduction(r.signals, r.score)?.points, r.score == null ? "" : fit(r.score, r.tier).label, r.status, r.status_reason, person(c), c?.position, c?.email, c?.verification]; });
   const url = URL.createObjectURL(new Blob(["\ufeff" + [head, ...body].map((r) => r.map(cell).join(",")).join("\r\n")], { type: "text/csv" }));
   const a = Object.assign(document.createElement("a"), { href: url, download: `companies-${new Date().toISOString().slice(0, 10)}.csv` });
   a.click();

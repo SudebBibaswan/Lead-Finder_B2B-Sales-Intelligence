@@ -6,7 +6,7 @@ import { Check, X, Loader2, CalendarCheck, RotateCcw } from "lucide-react";
 import { diffWords } from "diff";
 import clsx from "clsx";
 import { Button, post, toast } from "@/components/client";
-import { Empty, LinkButton, Pill, Quote, ScoreBar, TextLink } from "@/components/ui";
+import { Empty, LinkButton, Pill, Quote, ScoreBar, TextLink, deduction } from "@/components/ui";
 import type { Evidence, SignalScore } from "@/lib/types";
 
 export type ReviewItem = {
@@ -248,7 +248,8 @@ function DiffPreview({ before, after }: { before: string; after: string }) {
 function Dossier({ item }: { item: ReviewItem }) {
   const c = item.companies;
   const ev = c.evidence || {};
-  const top = (c.signals || []).filter((s) => s.points > 0).sort((a, b) => b.points - a.points).slice(0, 3);
+  const split = [...(c.signals || [])].sort((a, b) => b.points - a.points);
+  const off = deduction(c.signals, c.score, ev.flags);
   const quotes = Array.from(
     new Map(
       [...(ev.hooks || []).map((h) => ({ q: h.quote || h.fact, url: h.url })), ...(ev.funding?.quote ? [{ q: ev.funding.quote, url: ev.funding.url }] : [])]
@@ -278,7 +279,7 @@ function Dossier({ item }: { item: ReviewItem }) {
         <p className="text-[13px] text-muted">{[c.funding_stage || "Stage unknown", c.segment, c.domain].filter(Boolean).join(" · ")}</p>
         {ev.product_summary && <p className="mt-2 text-ink-2">{ev.product_summary}</p>}
         <div className="mt-3"><ScoreBar signals={c.signals || []} score={c.score} /></div>
-        {top.length > 0 && <ul className="mt-2 text-[13px]">{top.map((s) => <li key={s.key} className="flex justify-between gap-3 py-0.5"><span className="text-muted">{s.label}</span><span className="tabular font-medium">{s.points}/{s.max}</span></li>)}</ul>}
+        {split.length > 0 && <ul className="mt-2 text-[13px]">{split.map((s) => <li key={s.key} className="flex justify-between gap-3 py-0.5"><span className="text-muted">{s.label}</span><span className="tabular font-medium">{s.points}/{s.max}</span></li>)}{off && <li className="flex justify-between gap-3 py-0.5"><span className="text-muted">{off.why}</span><span className="tabular font-medium text-stop">{off.text}</span></li>}</ul>}
       </section>
       <section className="text-[13px] text-muted">
         {item.corrections_used.length ? `Written using ${item.corrections_used.length} of your past corrections from similar companies.` : "No similar corrections yet. Your edits here become the first."}

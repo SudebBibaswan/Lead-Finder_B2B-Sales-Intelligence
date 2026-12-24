@@ -2,38 +2,75 @@
 
 /*
   Design tokens
-  - Calm, cool paper base; navigation recedes, the task (tables, drafts) carries the weight.
-  - Softer borders, fewer separators. One loud colour only: the evidence highlighter.
+  - Blue is for what you can act on. Amber is for evidence and for anything waiting on you.
+  - Navigation recedes; the task (tables, drafts) carries the weight.
+  - Every text colour passes 4.5:1 on paper, sunken and surface, in both themes.
 */
 @theme {
-  --color-paper: #f5f6f8;
-  --color-sunken: #eef0f3;
+  --color-paper: #f6f8fb;
+  --color-sunken: #ebf0f7;
   --color-surface: #ffffff;
-  --color-ink: #141b2d;
-  --color-ink-2: #2b3346;
-  --color-muted: #5d6677;
-  --color-faint: #8b93a3;
-  --color-line: #e7e9ee;
-  --color-line-strong: #d3d8e0;
-  --color-accent: #0f5e5c;
-  --color-accent-hover: #0b4b49;
-  --color-accent-soft: #e5f0ef;
-  --color-mark: #ffe58a;
-  --color-mark-soft: #fff8d9;
-  --color-go: #23784a;
-  --color-go-soft: #e6f3ec;
-  --color-hold: #9a6210;
-  --color-hold-soft: #fbf1df;
-  --color-stop: #a63d40;
-  --color-stop-soft: #f8e6e6;
-  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --color-ink: #0f1b33;
+  --color-ink-2: #27344f;
+  --color-muted: #4a5873;
+  --color-faint: #5b6983;
+  --color-line: #e2e8f1;
+  --color-line-strong: #c5cfdf;
+  --color-accent: #1e40af;
+  --color-accent-hover: #19358f;
+  --color-accent-soft: #e6edfd;
+  --color-accent-mid: #8fabec;
+  --color-on-accent: #ffffff;
+  --color-mark: #ffd873;
+  --color-mark-soft: #fff6de;
+  --color-mark-line: #ecc768;
+  --color-go: #12653f;
+  --color-go-soft: #e2f4ea;
+  --color-hold: #86480a;
+  --color-hold-soft: #fdefd9;
+  --color-stop: #b0211f;
+  --color-stop-soft: #fce8e7;
+  --font-sans: "Fira Sans", ui-sans-serif, system-ui, sans-serif;
   --font-letter: "Source Serif 4 Variable", Georgia, serif;
-  --shadow-card: 0 1px 2px rgba(20, 27, 45, 0.04);
-  --shadow-pop: 0 8px 24px -8px rgba(20, 27, 45, 0.18), 0 1px 2px rgba(20, 27, 45, 0.06);
+  --shadow-card: 0 1px 2px rgba(15, 27, 51, 0.05);
+  --shadow-pop: 0 16px 40px -12px rgba(15, 27, 51, 0.24), 0 2px 6px rgba(15, 27, 51, 0.06);
 }
 
-html { background: var(--color-paper); color: var(--color-ink); }
+:root { color-scheme: light; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-paper: #0c1220;
+  --color-sunken: #1b2539;
+  --color-surface: #131b2c;
+  --color-ink: #ebf0f9;
+  --color-ink-2: #cfd8e8;
+  --color-muted: #a5b2c9;
+  --color-faint: #93a1ba;
+  --color-line: #232e45;
+  --color-line-strong: #3b4964;
+  --color-accent: #9ab6ff;
+  --color-accent-hover: #b7cbff;
+  --color-accent-soft: #1c2b52;
+  --color-accent-mid: #4a67b0;
+  --color-on-accent: #0c1220;
+  --color-mark: #6a5113;
+  --color-mark-soft: #292313;
+  --color-mark-line: #66521f;
+  --color-go: #7ad7a5;
+  --color-go-soft: #14321f;
+  --color-hold: #f3be74;
+  --color-hold-soft: #362711;
+  --color-stop: #ffa39c;
+  --color-stop-soft: #3d1b1a;
+  --shadow-card: none;
+  --shadow-pop: 0 16px 40px -12px rgba(0, 0, 0, 0.7);
+}
+
+html { background: var(--color-paper); color: var(--color-ink); scroll-padding-top: 72px; }
 body { font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+h1, h2, h3 { text-wrap: balance; }
+button, summary, select, label:has(input[type="checkbox"]) { cursor: pointer; }
+button, a { touch-action: manipulation; }
 
 /* Evidence quotes read like a highlighter pass over a printed page */
 .mark {
@@ -43,25 +80,48 @@ body { font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit
   -webkit-box-decoration-break: clone;
 }
 
+/* Text a prospect will read or has written, as opposed to the app talking */
 .letter { font-family: var(--font-letter); font-size: 16.5px; line-height: 1.7; color: var(--color-ink-2); }
 
 .tabular { font-variant-numeric: tabular-nums; }
 
-/* Keyboard hint chip */
+.field {
+  width: 100%; min-height: 36px; padding: 6px 10px;
+  border: 1px solid var(--color-line-strong); border-radius: 8px;
+  background: var(--color-surface); color: var(--color-ink); font-size: 14px;
+  transition: border-color 120ms ease-out;
+}
+.field::placeholder { color: var(--color-faint); }
+.field:hover { border-color: var(--color-faint); }
+
 .kbd {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 18px; height: 18px; padding: 0 4px;
-  border: 1px solid var(--color-line-strong); border-bottom-width: 2px; border-radius: 4px;
+  border: 1px solid var(--color-line-strong); border-radius: 4px;
   font-size: 11px; font-weight: 500; line-height: 1; color: var(--color-muted); background: var(--color-surface);
 }
 
-/* Table header: quiet, sticky */
-.th { position: sticky; top: 0; z-index: 1; background: var(--color-surface); font-size: 12px; font-weight: 500; color: var(--color-faint); text-align: left; }
+.th { position: sticky; top: 0; z-index: 1; background: var(--color-surface); font-size: 12.5px; font-weight: 500; color: var(--color-muted); text-align: left; }
 
 :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 6px; }
-
+.field:focus-visible { outline-offset: 0; border-radius: 8px; }
 ::selection { background: var(--color-mark); }
 
+dialog::backdrop { background: rgba(12, 18, 32, 0.45); }
+dialog[open] { animation: rise 160ms ease-out; }
+.peek[open] { animation: slide 200ms ease-out; }
+.toast { animation: rise 180ms ease-out; }
+.skeleton { background: var(--color-sunken); border-radius: 8px; animation: breathe 1.4s ease-in-out infinite; }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes slide { from { opacity: 0; transform: translateX(24px); } }
+@keyframes breathe { 50% { opacity: 0.55; } }
+
+/* Phones: 16px inputs stop iOS from zooming in; controls grow to a 44px touch size. */
+@media (max-width: 767px) {
+  .field, textarea, input:not([type="checkbox"]), select { font-size: 16px; }
+  .field { min-height: 44px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition: none !important; animation: none !important; }
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }

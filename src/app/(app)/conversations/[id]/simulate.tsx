@@ -2,52 +2,49 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
-import { Button, post } from "@/components/client";
+import { Button, post, toast } from "@/components/client";
 
 const EXAMPLES = [
-  "Sounds interesting — we're starting SOC 2 next quarter. Happy to chat, when works?",
-  "Does Thursday at 3pm work for you?",
-  "Not a priority for us right now, thanks.",
-  "What does Sprinto cost for a 60-person team?",
+  ["Interested", "Sounds interesting — we're starting SOC 2 next quarter. Happy to chat, when works?"],
+  ["Picks a time", "Does Thursday at 3pm work for you?"],
+  ["Not now", "Not a priority for us right now, thanks."],
+  ["Asks the price", "What does Sprinto cost for a 60-person team?"],
 ];
 
 export function Simulate({ threadId }: { threadId: string }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   const router = useRouter();
   return (
-    <section className="rounded-[10px] border border-dashed border-line-strong bg-surface/70 px-4 py-3.5">
-      <h2 className="text-[13px] font-semibold">Test the agent with a pretend reply</h2>
-      <p className="mt-0.5 text-[12px] text-muted">Runs the real agent on text you type. Nothing is emailed until you approve its draft in Review.</p>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {EXAMPLES.map((e) => (
-          <button key={e} onClick={() => setText(e)} className="rounded-full border border-line-strong px-2 py-0.5 text-left text-[12px] text-muted hover:text-ink">{e.slice(0, 34)}…</button>
+    <form
+      className="rounded-[12px] border border-line bg-surface px-4 py-4 md:px-5"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true); setErr(null);
+        try {
+          const r = await post<{ outcome: string }>(`/api/threads/${threadId}/simulate`, { body: text });
+          toast(`Agent finished: ${r.outcome.replace(/_/g, " ")}`);
+          setText("");
+          router.refresh();
+        } catch (x) {
+          setErr((x as Error).message);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <h2 className="text-[15px] font-semibold"><label htmlFor="pretend">Paste or pretend a reply</label></h2>
+      <p id="pretend-hint" className="mt-0.5 text-muted">Runs the real agent on this text. Nothing is emailed until you approve its draft in Review.</p>
+      <textarea id="pretend" aria-describedby="pretend-hint" value={text} onChange={(e) => setText(e.target.value)} rows={3} className="field mt-3" placeholder="What the prospect wrote" />
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span className="text-[13px] text-muted">Try:</span>
+        {EXAMPLES.map(([label, full]) => (
+          <button key={label} type="button" onClick={() => setText(full)} className="h-8 rounded-full border border-line-strong px-3 text-[13px] text-muted transition-colors duration-150 hover:border-faint hover:text-ink max-md:h-10">{label}</button>
         ))}
+        <Button type="submit" variant="primary" className="ml-auto" disabled={busy || !text.trim()}>{busy && <Loader2 className="size-4 animate-spin" aria-hidden />}Run agent</Button>
       </div>
-      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} aria-label="Pretend reply" className="mt-2 w-full rounded-[7px] border border-line-strong bg-surface p-2.5 text-[13px] focus:border-accent focus:outline-none" placeholder="Type what the prospect says" />
-      <div className="mt-2 flex items-center gap-2">
-        <Button
-          variant="primary"
-          disabled={busy || !text.trim()}
-          onClick={async () => {
-            setBusy(true); setMsg(null);
-            try {
-              const r = await post<{ outcome: string }>(`/api/threads/${threadId}/simulate`, { body: text });
-              setMsg(`Agent outcome: ${r.outcome.replace("_", " ")}`);
-              setText("");
-              router.refresh();
-            } catch (e) {
-              setMsg((e as Error).message);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy && <Loader2 className="size-3.5 animate-spin" />}Run agent
-        </Button>
-        {msg && <span className="text-[12px] text-muted">{msg}</span>}
-      </div>
-    </section>
+      {err && <p role="alert" className="mt-2 text-stop">{err}</p>}
+    </form>
   );
 }

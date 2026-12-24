@@ -1,50 +1,50 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Button, post } from "@/components/client";
+import { Loader2, Plus } from "lucide-react";
+import { Button, post, toast } from "@/components/client";
 
 export function AddDomains() {
-  const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   const [text, setText] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const router = useRouter();
-  if (!open) return <Button onClick={() => setOpen(true)}>Add domains</Button>;
+  const n = text.split(/[\s,;]+/).filter(Boolean).length;
   return (
-    <div className="w-[340px] rounded-[10px] border border-line bg-surface p-3.5 shadow-[var(--shadow-pop)]">
-      <label htmlFor="domains" className="text-[13px] font-medium">Domains to research</label>
-      <textarea
-        id="domains"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder={"acme.io\nexample.com"}
-        rows={4}
-        className="mt-1.5 w-full rounded-[7px] border border-line-strong p-2 text-[13px] focus:border-accent focus:outline-none"
-      />
-      <p className="text-[12px] text-faint">One per line. They skip funding discovery and go straight to research.</p>
-      <div className="mt-2 flex items-center justify-end gap-2">
-        {msg && <span className="mr-auto text-[12px] text-muted">{msg}</span>}
-        <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
-        <Button
-          variant="primary"
-          disabled={busy || !text.trim()}
-          onClick={async () => {
-            setBusy(true);
+    <>
+      <Button onClick={() => dialog.current?.showModal()}><Plus className="size-4" aria-hidden />Add domains</Button>
+      <dialog ref={dialog} aria-labelledby="add-title" className="m-auto w-[min(460px,calc(100vw-32px))] rounded-[14px] bg-surface text-ink shadow-[var(--shadow-pop)]">
+        <form
+          className="p-5"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!n) { setErr("Add at least one domain, such as acme.io."); return; }
+            setBusy(true); setErr(null);
             try {
               const r = await post<{ added: number }>("/api/companies", { domains: text });
-              setMsg(`Added ${r.added}. Run the queue from Overview.`);
+              toast(`${r.added} added to the queue. Process it from Overview.`);
               setText("");
+              dialog.current?.close();
               router.refresh();
-            } catch (e) {
-              setMsg((e as Error).message);
+            } catch (x) {
+              setErr((x as Error).message);
             } finally {
               setBusy(false);
             }
           }}
         >
-          Add to queue
-        </Button>
-      </div>
-    </div>
+          <h2 id="add-title" className="text-[17px] font-semibold">Add domains to research</h2>
+          <p id="domains-hint" className="mt-1 text-muted">One per line. They skip the funding search and go straight to research and scoring.</p>
+          <label htmlFor="domains" className="mt-4 mb-1 block text-[14px] font-medium">Domains</label>
+          <textarea id="domains" autoFocus aria-describedby="domains-hint domains-err" aria-invalid={!!err} value={text} onChange={(e) => { setText(e.target.value); setErr(null); }} placeholder={"acme.io\nexample.com"} rows={6} className="field" />
+          <p id="domains-err" role="alert" className="mt-1 text-[13px] text-stop">{err}</p>
+          <div className="mt-3 flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => dialog.current?.close()}>Cancel</Button>
+            <Button type="submit" variant="primary" disabled={busy}>{busy && <Loader2 className="size-4 animate-spin" aria-hidden />}{n > 1 ? `Add ${n} to queue` : "Add to queue"}</Button>
+          </div>
+        </form>
+      </dialog>
+    </>
   );
 }

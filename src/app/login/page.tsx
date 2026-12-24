@@ -17,21 +17,21 @@ export default function Login() {
   }
 
   return (
-    <main className="grid min-h-screen place-items-center px-5">
+    <main className="grid min-h-dvh place-items-center px-5">
       <div className="w-full max-w-[380px]">
-        <svg width="28" height="28" viewBox="0 0 18 18" aria-hidden><rect x="1" y="1" width="16" height="16" rx="3" fill="#172033" /><path d="M5 9.5l2.5 2.5L13 6.5" stroke="#ffe58a" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        <h1 className="mt-4 text-[22px] font-semibold">Sign in to Outreach</h1>
+        <svg width="36" height="36" viewBox="0 0 26 26" aria-hidden><rect width="26" height="26" rx="7" className="fill-accent" /><rect x="6" y="14.5" width="14" height="5" rx="1" className="fill-[#ffd873]" /><path d="M6 11h14M6 7h9" className="stroke-on-accent" strokeWidth="2" strokeLinecap="round" /></svg>
+        <h1 className="mt-4 text-[24px] leading-8 font-semibold">Sign in to Outreach</h1>
         <p className="mt-1 text-muted">We&apos;ll email you a sign-in link. Only the account owner can sign in.</p>
         {state === "sent" ? (
-          <p className="mt-6 rounded-md border border-go/30 bg-go-soft px-4 py-3 text-[13px] text-go">Check {email} for the sign-in link.</p>
+          <p role="status" className="mt-6 rounded-[10px] border border-go/25 bg-go-soft px-4 py-3 text-go">Check {email} for the sign-in link.</p>
         ) : (
           <form onSubmit={send} className="mt-6 flex flex-col gap-3">
-            <label className="text-[13px] font-medium" htmlFor="email">Email</label>
-            <input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="h-9 rounded-[7px] border border-line-strong bg-surface px-3 focus:border-accent focus:outline-none" autoComplete="email" />
-            <button type="submit" disabled={state === "sending"} className="inline-flex h-9 items-center justify-center gap-2 rounded-[7px] bg-accent text-[13px] font-medium text-white disabled:opacity-60">
+            <label className="font-medium" htmlFor="email">Email</label>
+            <input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="field !min-h-11" autoComplete="email" />
+            <button type="submit" disabled={state === "sending"} className="inline-flex h-11 items-center justify-center gap-2 rounded-[8px] bg-accent font-medium text-on-accent transition-colors duration-150 hover:bg-accent-hover disabled:opacity-60">
               {state === "sending" && <Loader2 className="size-4 animate-spin" />}Email me a sign-in link
             </button>
-            {err && <p className="text-[13px] text-stop">{err}</p>}
+            {err && <p role="alert" className="text-stop">{err}</p>}
           </form>
         )}
       </div>

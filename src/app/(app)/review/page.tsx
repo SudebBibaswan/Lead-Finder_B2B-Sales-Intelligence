@@ -1,10 +1,13 @@
 import { calConfigured } from "@/lib/integrations/cal";
 import { db } from "@/lib/db";
-import { getSettings } from "@/lib/settings";
+import { demoOn, getSettings, liveLocked } from "@/lib/settings";
 import { PageHeader } from "@/components/ui";
 import { ReviewQueue, type ReviewItem } from "./queue";
 
-export default async function Review() {
+export const metadata = { title: "Review" };
+
+export default async function Review({ searchParams }: { searchParams: Promise<{ draft?: string }> }) {
+  const { draft } = await searchParams;
   const s = await getSettings();
   const { data } = await db()
     .from("drafts")
@@ -22,13 +25,15 @@ export default async function Review() {
     messages: (msgs || []).filter((m) => m.thread_id === d.thread_id),
   }));
 
+  // Say on the page exactly where an approved email goes.
+  const goesTo = demoOn(s) ? s.demoInbox : s.testMode || liveLocked() ? s.testInbox || "your test inbox (not set yet)" : null;
   return (
     <>
       <PageHeader
         title="Review"
-        sub={<>Approve, edit or reject each draft. Every decision is saved as a correction and used on the next similar draft. {s.testMode ? <b className="font-medium text-hold">Test mode is on: approved emails go to {s.testInbox || "your test inbox (not set)"}.</b> : null}{calConfigured() ? <> Your {s.meetingMinutes}-minute booking link is added to each email when it&apos;s sent.</> : null}</>}
+        sub={<>Every decision here teaches the next similar draft.{calConfigured() ? ` Your ${s.meetingMinutes}-minute booking link is added when an email is sent.` : ""}</>}
       />
-      <ReviewQueue items={items} timezone={s.timezone} />
+      <ReviewQueue items={items} timezone={s.timezone} goesTo={goesTo} start={draft} />
     </>
   );
 }

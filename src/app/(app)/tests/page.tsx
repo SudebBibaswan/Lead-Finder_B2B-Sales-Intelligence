@@ -1,11 +1,10 @@
 import { formatDistanceToNow } from "date-fns";
 import { db } from "@/lib/db";
-import { Empty, PageHeader, Panel, Pill } from "@/components/ui";
+import { Empty, Notice, PageHeader, Panel, Pill } from "@/components/ui";
 import { ActionButton } from "@/components/client";
 import type { CaseResult } from "@/lib/evals/run";
 
 export const metadata = { title: "Tests" };
-const TONE = { Critical: "stop", High: "hold", Low: "plain" } as const;
 
 export default async function TestsPage() {
   const { data } = await db().from("tool_calls").select("output, created_at").eq("tool", "evals.run").order("created_at", { ascending: false }).limit(1);
@@ -16,20 +15,22 @@ export default async function TestsPage() {
   return (
     <>
       <PageHeader title="Tests" sub="Runs the agent's real reply reading and company rules on fixed cases. No email is sent. A single Critical failure means it isn't ready."
-        actions={<ActionButton url="/api/tests" variant="primary">Run tests</ActionButton>} />
+        actions={<ActionButton url="/api/tests" variant="primary" done="Tests finished">Run tests</ActionButton>} />
       {!results.length ? <Panel><Empty title="Not run yet">Press Run tests. It takes under a minute.</Empty></Panel> : (
         <>
-          <div className={`mb-5 rounded-[10px] border px-4 py-3 text-[14px] ${failedCritical ? "border-stop/30 bg-stop-soft text-stop" : "border-go/30 bg-go-soft text-go"}`}>
-            <b className="font-semibold">{results.filter((r) => r.pass).length} of {results.length} passed.</b> {failedCritical ? `${failedCritical} Critical failed.` : `All ${critical.length} Critical cases passed.`} Run {formatDistanceToNow(new Date(data![0].created_at), { addSuffix: true })}.
-          </div>
+          <Notice tone={failedCritical ? "stop" : results.every((r) => r.pass) ? "go" : "hold"}>
+            <b className="font-semibold">{results.filter((r) => r.pass).length} of {results.length} passed.</b> {failedCritical ? `${failedCritical} Critical failed, so it isn't ready.` : `All ${critical.length} Critical cases passed.`} Run {formatDistanceToNow(new Date(data![0].created_at), { addSuffix: true })}.
+          </Notice>
           {groups.map((g) => (
             <Panel key={g} title={g} className="mb-5">
-              <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-[13px]">
-                <thead><tr><th className="th px-4 py-2">Case</th><th className="th px-4 py-2">Severity</th><th className="th px-4 py-2">Expected</th><th className="th px-4 py-2">Got</th><th className="th px-4 py-2">Result</th></tr></thead>
-                <tbody>{results.filter((r) => r.group === g).map((r) => (
-                  <tr key={r.id} className="border-t border-line"><td className="px-4 py-2.5 font-medium">{r.name}</td><td className="px-4 py-2.5"><Pill tone={TONE[r.severity]}>{r.severity}</Pill></td><td className="px-4 py-2.5 text-muted">{r.expected}</td><td className="px-4 py-2.5 text-muted">{r.got}</td><td className="px-4 py-2.5"><Pill tone={r.pass ? "go" : "stop"}>{r.pass ? "Pass" : "Fail"}</Pill></td></tr>
-                ))}</tbody>
-              </table></div>
+              <ul>{results.filter((r) => r.group === g).sort((a, b) => Number(a.pass) - Number(b.pass)).map((r) => (
+                <li key={r.id} className={`grid gap-x-4 gap-y-1 border-t border-line px-4 py-3 md:grid-cols-[72px_minmax(0,1.1fr)_90px_minmax(0,1.6fr)] md:px-5 ${r.pass ? "" : "bg-stop-soft"}`}>
+                  <span><Pill tone={r.pass ? "go" : "stop"}>{r.pass ? "Pass" : "Fail"}</Pill></span>
+                  <span className="font-medium">{r.name}</span>
+                  <span className={`text-[13px] md:pt-px ${r.severity === "Critical" ? "font-medium text-ink" : "text-muted"}`}>{r.severity}</span>
+                  <span className="text-[13px] text-muted [overflow-wrap:anywhere] md:pt-px">Expected {r.expected}. Got {r.got}.</span>
+                </li>
+              ))}</ul>
             </Panel>
           ))}
         </>

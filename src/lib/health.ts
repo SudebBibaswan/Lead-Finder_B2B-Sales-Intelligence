@@ -9,7 +9,7 @@ export async function integrationStatus() {
   try { google = await googleStatus(); } catch { /* db not ready */ }
   const zoho = await crmStatus();
   return [
-    { key: "supabase", label: "Supabase", ok: !!process.env.SUPABASE_SERVICE_ROLE_KEY, detail: "Database and sign-in" },
+    { key: "supabase", label: "Supabase", ok: !!process.env.SUPABASE_SERVICE_ROLE_KEY, detail: "Database" },
     { key: "gemini", label: "Gemini", ok: !!process.env.GEMINI_API_KEY, detail: "Reads pages, scores, writes drafts" },
     { key: "tavily", label: "Tavily", ok: !!process.env.TAVILY_API_KEY, detail: "Finds companies and reads their sites" },
     { key: "hunter", label: "Hunter.io", ok: !!process.env.HUNTER_API_KEY, detail: "Finds and verifies the decision-maker's email" },

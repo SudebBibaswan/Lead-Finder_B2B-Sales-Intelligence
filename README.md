@@ -17,7 +17,7 @@ Built for the Masters' Union AIAS Sprinto case (Sessions 1–4).
 
 ## Stack
 
-Next.js 15 on Vercel · Supabase (Postgres, pgvector, Auth) · Gemini · Tavily · Hunter.io · Zoho CRM · Gmail + Google Calendar · Resend (alerts only).
+Next.js 15 on Vercel · Supabase (Postgres, pgvector) · Gemini · Tavily · Hunter.io · Zoho CRM · Gmail + Google Calendar · Resend (alerts only).
 
 > **Why Gmail and not Resend for prospects:** Resend's Acceptable Use Policy prohibits cold outreach. Resend only sends alerts to you and test-mode copies to your own inbox.
 
@@ -26,8 +26,7 @@ Next.js 15 on Vercel · Supabase (Postgres, pgvector, Auth) · Gemini · Tavily 
 ### 1. Supabase
 1. Create a project at supabase.com.
 2. SQL Editor → paste `supabase/migrations/0001_init.sql` → Run.
-3. Authentication → URL Configuration: set **Site URL** to your Vercel URL and add `https://YOUR-APP.vercel.app/auth/callback` to **Redirect URLs**.
-4. Project Settings → API: copy the URL, `anon` key and `service_role` key.
+3. Project Settings → API: copy the URL, `anon` key and `service_role` key.
 
 ### 2. Google (Gmail + Calendar)
 1. console.cloud.google.com → new project.
@@ -55,7 +54,7 @@ Create API keys at aistudio.google.com, tavily.com and hunter.io.
 4. The cron in `vercel.json` runs weekdays at 09:00 IST (03:30 UTC). Vercel sends `CRON_SECRET` automatically.
 
 ## First run (in test mode)
-1. Sign in with the email in `ALLOWED_EMAIL`.
+1. Open the app at `http://localhost:3000`. There is no sign-in, so anyone with the link to a deployed copy can use it. Settings and connected accounts can only be changed on localhost.
 2. Settings → set your **test inbox** → **Connect Google**.
 3. Overview → **Find new companies**. The queue works through research, scoring, contacts and drafting.
 4. Review → edit or approve a draft. It goes to your test inbox, with the real address in the subject.
@@ -70,4 +69,4 @@ cp .env.example .env.local   # fill in values; APP_URL=http://localhost:3000
 npm install
 npm run dev
 ```
-Add `http://localhost:3000/auth/callback` to Supabase redirect URLs and `http://localhost:3000/api/google/callback` to the Google OAuth client.
+Add `http://localhost:3000/api/google/callback` to the Google OAuth client.

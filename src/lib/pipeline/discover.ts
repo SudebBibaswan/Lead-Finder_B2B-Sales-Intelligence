@@ -4,6 +4,7 @@ import { getSettings, blockedMatch } from "../settings";
 import { tavilySearch, TavilyResult } from "../integrations/tavily";
 import { geminiJSON } from "../integrations/gemini";
 import { rssFundingNews } from "../integrations/rss";
+import { untrusted, UNTRUSTED_RULE } from "../untrusted";
 import type { Evidence } from "../types";
 
 const NEWS_HOSTS = [
@@ -40,7 +41,7 @@ type Found = {
 
 const SYSTEM = `You extract startup funding announcements from news search results.
 Return ONLY facts stated in the text. Never guess a domain you are not confident about (use null).
-Normalise funding_stage to one of: "Pre-seed","Seed","Series A","Series B","Series C","Series D+","Unknown".`;
+Normalise funding_stage to one of: "Pre-seed","Seed","Series A","Series B","Series C","Series D+","Unknown".${UNTRUSTED_RULE}`;
 
 async function extractCompanies(results: TavilyResult[]): Promise<Found[]> {
   const items = results.map((r, i) => `[${i}] ${r.title}\nURL: ${r.url}\nDate: ${r.published_date || "?"}\n${(r.content || "").slice(0, 900)}`).join("\n\n");
@@ -53,7 +54,7 @@ For each: {"name","domain"(company website domain or null),"funding_stage","amou
 "segment"(e.g. fintech, healthtech, HR tech, devtools),"source_url","quote"(<=25 words from the result proving the round)}.
 Return {"companies":[...]}. Skip investors, acquirers and companies that did not raise.
 
-${items}`,
+${untrusted("news search results", items)}`,
   });
   return Array.isArray(out) ? out : out.companies || [];
 }
@@ -88,9 +89,9 @@ async function resolveDomain(name: string, context: string): Promise<string | nu
   if (!candidates.length) return null;
   try {
     const out = await geminiJSON<{ domain: string | null }>({
-      system: "You identify a company's own website domain from search results. The site must be the company itself (not a namesake, directory, news or partner). If unsure, return null.",
+      system: "You identify a company's own website domain from search results. The site must be the company itself (not a namesake, directory, news or partner). If unsure, return null." + UNTRUSTED_RULE,
       tag: "resolve_domain",
-      prompt: `Company: ${name} (${context})\nResults:\n${candidates.map((c) => `- ${c.domain} | ${c.title} | ${c.snippet}`).join("\n")}\nReturn {"domain": "example.com" | null}`,
+      prompt: `Company: ${name.slice(0, 100)} (${context.slice(0, 100)})\nResults:\n${untrusted("search results", candidates.map((c) => `- ${c.domain} | ${c.title} | ${c.snippet}`).join("\n"))}\nReturn {"domain": "example.com" | null}`,
     });
     const d = normDomain(out.domain);
     return d && candidates.some((c) => c.domain === d) ? d : null;

@@ -86,7 +86,7 @@ export async function liveSnapshot() {
     companies,
     queued: queuedQ.count || 0,
     drafts: ((draftsQ.data || []) as Any[]).map((d) => ({
-      id: d.id as string, kind: d.kind as "outreach" | "reply", subject: d.subject as string, body: d.body as string, company: (d.companies?.name || "") as string,
+      id: d.id as string, kind: d.kind as "outreach" | "follow_up" | "reply", subject: d.subject as string, body: d.body as string, company: (d.companies?.name || "") as string,
       summary: (d.prompt_meta?.classification?.summary || null) as string | null,
     })),
     counters: { emails, replies, meetings: meetingsQ.data?.length || 0, replySeconds: replyMs.length ? Math.round(replyMs[Math.floor(replyMs.length / 2)] / 1000) : null },

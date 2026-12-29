@@ -1,5 +1,6 @@
 import { handler } from "@/lib/api";
 import { db } from "@/lib/db";
+import { cancelWaiting } from "@/lib/pipeline/outbox";
 
 /** Take a thread away from the agent, or hand it back. */
 export const POST = handler(async (req, ctx) => {
@@ -9,7 +10,7 @@ export const POST = handler(async (req, ctx) => {
   if (!t) throw new Error("Conversation not found");
   const state = t.state || {};
   if (action === "take_over") {
-    await db().from("drafts").update({ status: "superseded" }).eq("thread_id", id).eq("status", "pending");
+    await cancelWaiting(id);
     await db().from("threads").update({ state: { ...state, taken_over: true, escalated: true, escalation_reason: "You took over this conversation" }, needs_attention: false }).eq("id", id);
   } else if (action === "hand_back") {
     await db().from("threads").update({ state: { ...state, taken_over: false, escalated: false, escalation_reason: null }, needs_attention: false }).eq("id", id);

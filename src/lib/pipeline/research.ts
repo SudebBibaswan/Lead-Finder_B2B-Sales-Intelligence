@@ -4,6 +4,10 @@ import { getSettings, blockedMatch } from "../settings";
 import { tavilyExtract, tavilyMap, plainFetch, dedupeLines } from "../integrations/tavily";
 import { geminiJSON } from "../integrations/gemini";
 import { hardStop, sizeVerdict, stageOutside } from "./size";
+import { findHiring } from "../integrations/jobboards";
+import { recordFindings } from "./findings";
+import { validZone } from "./hours";
+import { untrusted, UNTRUSTED_RULE } from "../untrusted";
 import type { Evidence, SignalScore } from "../types";
 
 type Page = { url: string; text: string };
@@ -45,16 +49,16 @@ async function fetchPage(url: string, companyId: string): Promise<Page | null> {
 
 const EXTRACT_SYSTEM = `You fill an evidence map about a company for a compliance-software sales team.
 Rules: use ONLY the page text given. Every non-null value needs a verbatim quote (<=30 words) and the page URL it came from.
-If the text does not state it, the value is null. Do not infer certifications from vague words like "secure".`;
+If the text does not state it, the value is null. Do not infer certifications from vague words like "secure".${UNTRUSTED_RULE}`;
 
 async function extractEvidence(name: string, pages: Page[], prior: Evidence, companyId: string): Promise<Evidence> {
-  const text = pages.map((p) => `=== PAGE ${p.url} ===\n${p.text.slice(0, 5000)}`).join("\n\n");
+  const text = pages.map((p) => untrusted(`page ${p.url}`, p.text.slice(0, 5000))).join("\n\n");
   const out = await geminiJSON<Evidence>({
     system: EXTRACT_SYSTEM,
     tag: "extract_evidence",
     ctx: { companyId },
     prompt: `Company: ${name}
-Known funding: ${JSON.stringify(prior.funding || null)}
+Known funding: ${untrusted("funding news", prior.funding || null)}
 
 Return JSON:
 {
@@ -62,6 +66,7 @@ Return JSON:
  "is_b2b_saas": {"value": true|false|null, "buyer": "who buys it, e.g. 'HR teams at mid-size companies'", "quote", "url"},
  "stage_signal": {"value": "e.g. 'Series B', '14 open roles', 'Enterprise plan on pricing page'" | null, "quote", "url"},
  "headcount": {"value": number|null, "quote", "url"},
+ "hq": {"value": "city and country the company is based in" | null, "timezone": "IANA timezone of that city, e.g. America/New_York" | null, "quote", "url"},
  "segment": "fintech | healthtech | HR tech | devtools | ... | null",
  "product_summary": "one plain sentence on what they sell and to whom",
  "hooks": [{"fact": "specific, recent, verifiable thing useful to open an email (enterprise launch, compliance hire, new market, big customer, SOC 2 in progress)", "quote", "url"}]   // max 4
@@ -92,7 +97,7 @@ function answered(e: Evidence, q: Q) {
 
 function merge(prev: Evidence, next: Evidence): Evidence {
   const out: Evidence = { ...prev };
-  for (const k of ["already_certified", "is_b2b_saas", "stage_signal", "headcount"] as const) {
+  for (const k of ["already_certified", "is_b2b_saas", "stage_signal", "headcount", "hq"] as const) {
     const n = next[k] as { value: unknown } | undefined;
     if (n && n.value !== null && n.value !== undefined) (out as Record<string, unknown>)[k] = n;
     else if (!out[k] && n) (out as Record<string, unknown>)[k] = n;
@@ -101,6 +106,7 @@ function merge(prev: Evidence, next: Evidence): Evidence {
   out.product_summary = next.product_summary || prev.product_summary || null;
   const hooks = [...(prev.hooks || []), ...(next.hooks || [])];
   out.hooks = Array.from(new Map(hooks.map((h) => [h.fact, h])).values()).slice(0, 6);
+  if (out.hq) out.hq = { ...out.hq, timezone: validZone(out.hq.timezone) };
   return out;
 }
 
@@ -151,6 +157,15 @@ export async function research(companyId: string) {
   }
   ev.tries = tries;
 
+  // Open security roles on their own job board. Free, and a board being down never stops research.
+  if (s.jobBoardsEnabled) {
+    try {
+      const hiring = await findHiring({ name: c.name, domain: c.domain, links: [...mapped, ...pages.map((p) => p.text)] }, { companyId });
+      if (hiring) ev.hiring = hiring;
+    } catch { /* keep what was known */ }
+  }
+  await recordFindings(companyId, ev);
+
   const flags: string[] = [];
   // Short-circuit outcomes
   const stop = hardStop(ev);
@@ -182,6 +197,7 @@ export async function research(companyId: string) {
   if (!answered(ev, "is_b2b_saas") && tier === "qualify") tier = "review";
 
   const headcount = typeof ev.headcount?.value === "number" ? ev.headcount.value : null;
+  await recordFindings(companyId, ev, score);
   await finish(companyId, {
     status: tier === "qualify" ? "scored" : tier === "review" ? "flagged" : "dropped",
     status_reason: tier === "qualify" ? null : tier === "review" ? `Score ${score}: moderate fit — spot-check before contacting` : `Score ${score}: below ${s.reviewThreshold}`,
@@ -191,12 +207,13 @@ export async function research(companyId: string) {
 
 const SCORE_SYSTEM = `You score a company against an ICP rubric for Sprinto (compliance automation: SOC 2, ISO 27001, GDPR).
 Score each signal from 0 to its max using ONLY the evidence and page text. Cite a verbatim quote and URL for any points above 0.
-No evidence = 0 points (except certification_gap, which gets full points only when a security/trust page exists and names no certification, and half points when unknown).`;
+No evidence = 0 points (except certification_gap, which gets full points only when a security/trust page exists and names no certification, and half points when unknown).
+The "hiring" field lists open roles read from the company's own job board: a security, compliance or privacy role there is strong evidence for compliance_intent. Quote the role title.${UNTRUSTED_RULE}`;
 
 async function scoreSignals(name: string, ev: Evidence, pages: Page[], companyId: string): Promise<SignalScore[]> {
   const s = await getSettings();
   const rubric = s.signals.map((x) => `- ${x.key} (max ${x.max}): ${x.label}. ${x.guide}`).join("\n");
-  const text = pages.map((p) => `=== ${p.url} ===\n${p.text.slice(0, 2500)}`).join("\n\n");
+  const text = pages.map((p) => untrusted(`page ${p.url}`, p.text.slice(0, 2500))).join("\n\n");
   type Sig = { key: string; points: number; reason: string; quote?: string; url?: string };
   const out = await geminiJSON<{ signals?: Sig[] } | Sig[]>({
     system: SCORE_SYSTEM,
@@ -207,7 +224,7 @@ Rubric:
 ${rubric}
 
 Evidence map:
-${JSON.stringify({ ...ev, tries: undefined }, null, 1)}
+${untrusted("facts read from their pages and job board", { ...ev, tries: undefined })}
 
 Pages:
 ${text}

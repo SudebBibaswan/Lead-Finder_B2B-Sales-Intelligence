@@ -1,0 +1,38 @@
+name: Tests
+
+# Every pull request, and every change that lands on main.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Types and lint, run: "npx tsc --noEmit && npm run lint" }
+          - { name: Tests, run: npm test }
+          - { name: Build, run: npm run build }
+    name: ${{ matrix.name }}
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      # No keys are set here on purpose: the tests answer every outside service themselves.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: ${{ matrix.run }}

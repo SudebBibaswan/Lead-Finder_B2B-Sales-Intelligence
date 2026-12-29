@@ -47,7 +47,7 @@ export function toast(text: string, tone: "go" | "stop" = "go") {
   push?.({ id: Date.now() + Math.random(), text, tone });
 }
 
-export function Toaster() {
+export function Toaster({ children }: { children?: React.ReactNode }) {
   const [list, setList] = useState<Toast[]>([]);
   useEffect(() => {
     push = (t) => {
@@ -57,7 +57,9 @@ export function Toaster() {
     return () => { push = null; };
   }, []);
   return (
-    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-4 bottom-20 z-50 flex flex-col items-center gap-2 md:bottom-6">
+    <div className="pointer-events-none fixed inset-x-4 top-16 z-50 flex flex-col items-center gap-2 md:top-auto md:right-6 md:bottom-6 md:left-auto md:w-[400px] md:items-end">
+      {children}
+      <div role="status" aria-live="polite" className="flex w-full flex-col items-center gap-2 md:items-end empty:hidden">
       {list.map((t) => (
         <div key={t.id} className="toast pointer-events-auto flex max-w-[480px] items-center gap-2.5 rounded-[10px] bg-ink py-1.5 pr-1.5 pl-3.5 text-[14px] text-paper shadow-[var(--shadow-pop)]">
           {t.tone === "go" ? <CircleCheck className="size-4 shrink-0" aria-hidden /> : <CircleAlert className="size-4 shrink-0" aria-hidden />}
@@ -65,6 +67,7 @@ export function Toaster() {
           <button aria-label="Dismiss message" onClick={() => setList((x) => x.filter((y) => y.id !== t.id))} className="grid size-8 shrink-0 place-items-center rounded-[6px] hover:bg-paper/15"><X className="size-4" aria-hidden /></button>
         </div>
       ))}
+      </div>
     </div>
   );
 }

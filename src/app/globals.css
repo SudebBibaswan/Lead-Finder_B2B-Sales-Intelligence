@@ -30,6 +30,8 @@
   --color-hold-soft: #fdefd9;
   --color-stop: #b0211f;
   --color-stop-soft: #fce8e7;
+  --color-series-1: #2a5bd7;
+  --color-series-2: #b45309;
   --font-sans: "Fira Sans", ui-sans-serif, system-ui, sans-serif;
   --font-letter: "Source Serif 4 Variable", Georgia, serif;
   --shadow-card: 0 1px 2px rgba(15, 27, 51, 0.05);
@@ -62,6 +64,8 @@
   --color-hold-soft: #362711;
   --color-stop: #ffa39c;
   --color-stop-soft: #3d1b1a;
+  --color-series-1: #6f95f5;
+  --color-series-2: #c98500;
   --shadow-card: none;
   --shadow-pop: 0 16px 40px -12px rgba(0, 0, 0, 0.7);
 }

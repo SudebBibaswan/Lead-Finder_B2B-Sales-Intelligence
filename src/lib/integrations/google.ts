@@ -1,6 +1,6 @@
 import "server-only";
 import { db } from "../db";
-import { logged, httpError, withRetry, PermanentError } from "../log";
+import { logged, httpError, PermanentError, TransientError } from "../log";
 
 type Ctx = { companyId?: string | null; threadId?: string | null };
 
@@ -29,7 +29,7 @@ export function googleAuthUrl(state: string) {
     response_type: "code",
     scope: GOOGLE_SCOPES.join(" "),
     access_type: "offline",
-    prompt: "consent",
+    prompt: "select_account consent",
     include_granted_scopes: "true",
     state,
   });
@@ -56,29 +56,56 @@ export async function exchangeCode(code: string) {
   const tokens: Tokens = { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + (j.expires_in - 60) * 1000 };
   const prof = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { signal: AbortSignal.timeout(45_000), headers: { Authorization: `Bearer ${tokens.access_token}` } });
   if (prof.ok) tokens.email = (await prof.json()).email;
-  const prev = await loadTokens();
+  const list = await rows();
+  const email = tokens.email?.toLowerCase();
+  // The first mailbox keeps the plain "google" row; each further address gets its own.
+  const same = list.find((r) => email && r.data.email?.toLowerCase() === email);
+  const provider = same?.provider || (!list.some((r) => r.provider === PRIMARY) ? PRIMARY : email ? `${PRIMARY}:${email}` : PRIMARY);
+  const prev = list.find((r) => r.provider === provider)?.data;
   if (!tokens.refresh_token && prev?.refresh_token) tokens.refresh_token = prev.refresh_token;
-  await db().from("integrations").upsert({ provider: "google", data: tokens, updated_at: new Date().toISOString() });
+  await db().from("integrations").upsert({ provider, data: tokens, updated_at: new Date().toISOString() });
   return tokens;
 }
 
-async function loadTokens(): Promise<Tokens | null> {
-  const { data } = await db().from("integrations").select("data").eq("provider", "google").maybeSingle();
-  return (data?.data as Tokens) || null;
+const PRIMARY = "google";
+type Row = { provider: string; data: Tokens };
+
+/** Every connected Gmail account, the first one you connected leading. */
+async function rows(): Promise<Row[]> {
+  const { data, error } = await db().from("integrations").select("provider,data").like("provider", `${PRIMARY}%`);
+  if (error) throw new Error(error.message);
+  return ((data || []) as Row[]).filter((r) => r.data).sort((a, b) => a.provider.length - b.provider.length || a.provider.localeCompare(b.provider));
+}
+const works = (r: Row) => !!r.data.refresh_token && !r.data.expired;
+
+export type Mailbox = { email: string; connected: boolean; expired: boolean; primary: boolean };
+export async function mailboxes(): Promise<Mailbox[]> {
+  return (await rows()).map((r, i) => ({ email: r.data.email || "", connected: works(r), expired: !!r.data.expired, primary: i === 0 }));
 }
 
-export async function googleStatus(): Promise<{ connected: boolean; email?: string; expired?: boolean }> {
-  const t = await loadTokens();
-  return { connected: !!t?.refresh_token && !t?.expired, email: t?.email, expired: !!t?.expired };
+/** The account for one mailbox. With no address: the first one that works. A named mailbox never falls back to another. */
+async function account(mailbox?: string | null): Promise<Row | null> {
+  const list = await rows();
+  if (mailbox) return list.find((r) => r.data.email?.toLowerCase() === mailbox.toLowerCase()) || null;
+  return list.find(works) || list[0] || null;
 }
 
-export async function disconnectGoogle() {
-  await db().from("integrations").delete().eq("provider", "google");
+export async function googleStatus(mailbox?: string | null): Promise<{ connected: boolean; email?: string; expired?: boolean }> {
+  const r = await account(mailbox);
+  return { connected: !!r && works(r), email: r?.data.email, expired: !!r?.data.expired };
 }
 
-async function accessToken(): Promise<string> {
-  const t = await loadTokens();
-  if (!t?.refresh_token) throw new PermanentError("Google is not connected. Connect it in Settings.");
+export async function disconnectGoogle(email?: string | null) {
+  const list = await rows();
+  for (const r of email ? list.filter((x) => x.data.email?.toLowerCase() === email.toLowerCase()) : list) {
+    await db().from("integrations").delete().eq("provider", r.provider);
+  }
+}
+
+async function accessToken(mailbox?: string | null): Promise<string> {
+  const r = await account(mailbox);
+  const t = r?.data;
+  if (!r || !t?.refresh_token) throw new PermanentError(mailbox ? `${mailbox} is not connected. Connect it in Settings.` : "Google is not connected. Connect it in Settings.");
   if (t.access_token && t.expires_at > Date.now()) return t.access_token;
   const res = await fetch("https://oauth2.googleapis.com/token", { signal: AbortSignal.timeout(45_000),
     method: "POST",
@@ -93,19 +120,19 @@ async function accessToken(): Promise<string> {
   const txt = await res.text();
   if (!res.ok) {
     if (/invalid_grant/.test(txt)) {
-      await db().from("integrations").upsert({ provider: "google", data: { ...t, expired: true }, updated_at: new Date().toISOString() });
-      throw new PermanentError("Google access expired (Testing apps expire every 7 days). Open Settings and click Connect Google.");
+      await db().from("integrations").upsert({ provider: r.provider, data: { ...t, expired: true }, updated_at: new Date().toISOString() });
+      throw new PermanentError(`Google access expired for ${t.email || "your mailbox"} (Testing apps expire every 7 days). Open Settings and connect it again.`);
     }
     throw httpError("Google token refresh", res.status, txt);
   }
   const j = JSON.parse(txt);
   const next = { ...t, access_token: j.access_token, expires_at: Date.now() + (j.expires_in - 60) * 1000 };
-  await db().from("integrations").upsert({ provider: "google", data: next, updated_at: new Date().toISOString() });
+  await db().from("integrations").upsert({ provider: r.provider, data: next, updated_at: new Date().toISOString() });
   return next.access_token;
 }
 
-async function g<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const token = await accessToken();
+async function g<T>(method: string, url: string, body?: unknown, mailbox?: string | null): Promise<T> {
+  const token = await accessToken(mailbox);
   const res = await fetch(url, { signal: AbortSignal.timeout(45_000),
     method,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -125,32 +152,48 @@ function encodeHeader(s: string) {
   return /[^\x20-\x7E]/.test(s) ? `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=` : s;
 }
 
+/** The email may or may not have gone out (timeout, dropped connection, server error). It must never be sent again by itself. */
+export class UnsureSentError extends Error {}
+
 export async function gmailSend(
-  m: { to: string; subject: string; body: string; fromName?: string; threadId?: string | null; inReplyTo?: string | null },
+  m: { to: string; subject: string; body: string; fromName?: string; threadId?: string | null; inReplyTo?: string | null; mailbox?: string | null },
   ctx?: Ctx,
 ): Promise<{ id: string; threadId: string }> {
-  const st = await googleStatus();
+  const st = await googleStatus(m.mailbox);
   const from = m.fromName && st.email ? `${encodeHeader(m.fromName)} <${st.email}>` : st.email || "";
   const headers = [
-    `From: ${from}`,
-    `To: ${m.to}`,
-    `Subject: ${encodeHeader(m.subject)}`,
+    `From: ${oneLine(from)}`,
+    `To: ${oneLine(m.to)}`,
+    `Subject: ${encodeHeader(oneLine(m.subject))}`,
     "MIME-Version: 1.0",
     'Content-Type: text/plain; charset="UTF-8"',
     "Content-Transfer-Encoding: 8bit",
   ];
-  if (m.inReplyTo) headers.push(`In-Reply-To: ${m.inReplyTo}`, `References: ${m.inReplyTo}`);
+  if (m.inReplyTo) headers.push(`In-Reply-To: ${oneLine(m.inReplyTo)}`, `References: ${oneLine(m.inReplyTo)}`);
   const raw = b64url(`${headers.join("\r\n")}\r\n\r\n${m.body}`);
-  return withRetry((attempt) =>
-    logged("gmail.send", { to: m.to, subject: m.subject }, () =>
-      g<{ id: string; threadId: string }>("POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
-        raw,
-        ...(m.threadId ? { threadId: m.threadId } : {}),
-      }), ctx, () => 1, attempt),
-  );
+  await accessToken(m.mailbox); // sign-in problems surface here, before anything could have been sent
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await logged("gmail.send", { to: m.to, subject: m.subject, mailbox: st.email }, () =>
+        g<{ id: string; threadId: string }>("POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+          raw,
+          ...(m.threadId ? { threadId: m.threadId } : {}),
+        }, m.mailbox), ctx, () => 1, attempt);
+    } catch (e) {
+      if (e instanceof PermanentError) throw e; // Gmail refused it, so it was not sent
+      // Only "too many requests" is certain not to have sent. Anything else could have, so it isn't repeated.
+      if (e instanceof TransientError && /^Google 429/.test(e.message)) {
+        if (attempt < 3) { await new Promise((r) => setTimeout(r, 1000 * attempt)); continue; }
+        throw new PermanentError(e.message);
+      }
+      throw new UnsureSentError(`Gmail didn't confirm the send: ${String((e as Error)?.message || e).slice(0, 160)}`);
+    }
+  }
 }
 
-export type GmailMsg = { id: string; from: string; messageIdHeader: string | null; date: number; text: string };
+const oneLine = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
+
+export type GmailMsg = { id: string; from: string; messageIdHeader: string | null; date: number; text: string; failedTo?: string | null; raw?: string };
 
 type Part = { mimeType?: string; body?: { data?: string }; parts?: Part[]; headers?: { name: string; value: string }[] };
 
@@ -176,10 +219,16 @@ export function stripQuoted(t: string) {
   return out.join("\n").trim();
 }
 
-export async function gmailThread(threadId: string, ctx?: Ctx): Promise<GmailMsg[]> {
+/** Every text part, including the delivery report inside a bounce. */
+function allText(p: Part): string {
+  const own = p.body?.data && /^(text|message)\//.test(p.mimeType || "") ? Buffer.from(p.body.data, "base64").toString("utf8") : "";
+  return [own, ...(p.parts || []).map(allText)].filter(Boolean).join("\n");
+}
+
+export async function gmailThread(threadId: string, ctx?: Ctx, mailbox?: string | null): Promise<GmailMsg[]> {
   const t = await logged("gmail.read_thread", { threadId }, () =>
     g<{ messages: (Part & { id: string; internalDate: string; payload: Part })[] }>(
-      "GET", `https://gmail.googleapis.com/gmail/v1/users/me/threads/${threadId}?format=full`), ctx);
+      "GET", `https://gmail.googleapis.com/gmail/v1/users/me/threads/${threadId}?format=full`, undefined, mailbox), ctx);
   return (t.messages || []).map((m) => {
     const h = m.payload.headers || [];
     const get = (n: string) => h.find((x) => x.name.toLowerCase() === n.toLowerCase())?.value || null;
@@ -189,6 +238,8 @@ export async function gmailThread(threadId: string, ctx?: Ctx): Promise<GmailMsg
       messageIdHeader: get("Message-ID") || get("Message-Id"),
       date: Number(m.internalDate),
       text: stripQuoted(partText(m.payload)),
+      failedTo: get("X-Failed-Recipients"),
+      raw: allText(m.payload).slice(0, 20_000),
     };
   });
 }
@@ -196,20 +247,21 @@ export async function gmailThread(threadId: string, ctx?: Ctx): Promise<GmailMsg
 type RawMessage = { id: string; threadId: string; internalDate: string; payload: Part };
 
 /** Ids of recent messages from one sender (spam included). Not logged: the Live page calls it every few seconds. */
-export async function gmailListFrom(from: string): Promise<{ id: string; threadId: string }[]> {
-  const q = encodeURIComponent(`from:${from} newer_than:1d`);
+export async function gmailListFrom(from: string, days = 1, mailbox?: string | null): Promise<{ id: string; threadId: string }[]> {
+  const q = encodeURIComponent(`from:${from} newer_than:${days}d`);
   const r = await g<{ messages?: { id: string; threadId: string }[] }>(
-    "GET", `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${q}&includeSpamTrash=true&maxResults=50`);
+    "GET", `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${q}&includeSpamTrash=true&maxResults=50`, undefined, mailbox);
   return r.messages || [];
 }
 
-export async function gmailMessage(id: string): Promise<GmailMsg & { threadId: string; subject: string }> {
-  const m = await g<RawMessage>("GET", `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`);
+export async function gmailMessage(id: string, mailbox?: string | null): Promise<GmailMsg & { threadId: string; subject: string }> {
+  const m = await g<RawMessage>("GET", `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`, undefined, mailbox);
   const h = m.payload.headers || [];
   const get = (n: string) => h.find((x) => x.name.toLowerCase() === n.toLowerCase())?.value || null;
   return {
     id: m.id, threadId: m.threadId, from: get("From") || "", subject: get("Subject") || "",
     messageIdHeader: get("Message-ID"), date: Number(m.internalDate), text: stripQuoted(partText(m.payload)),
+    failedTo: get("X-Failed-Recipients"), raw: allText(m.payload).slice(0, 20_000),
   };
 }
 

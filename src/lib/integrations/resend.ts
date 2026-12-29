@@ -30,7 +30,7 @@ async function send(to: string, subject: string, text: string, html?: string, ct
     });
     const t = await res.text();
     if (res.status === 403 && /own email address/i.test(t)) throw new Error("Resend can only deliver to the email your Resend account was created with (no domain yet). Set the test inbox in Settings to that email.");
-    if (!res.ok) throw new Error(`Resend ${res.status}: ${t.slice(0, 200)}`);
+    if (!res.ok) throw new Error(`Resend ${res.status}: ${(t.match(/"message":"([^"]+)"/)?.[1] || t).slice(0, 200)}`);
     return JSON.parse(t) as { id: string };
   }, ctx);
 }

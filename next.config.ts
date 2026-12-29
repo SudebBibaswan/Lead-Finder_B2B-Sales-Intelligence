@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // The development badge would otherwise cover the app's own buttons.
+  devIndicators: false,
 };
 
 export default nextConfig;

@@ -1,6 +1,8 @@
 import "server-only";
 import { db } from "../db";
-import { getSettings } from "../settings";
+import { checkRules, getSettings } from "../settings";
+import { untrusted, UNTRUSTED_RULE } from "../untrusted";
+import { checkEmail, type Problem } from "./checks";
 import { geminiJSON, SMART_MODEL } from "../integrations/gemini";
 import { retrieveCorrections, situationText } from "./learning";
 import type { Evidence, SignalScore } from "../types";
@@ -14,7 +16,7 @@ Fixed rules (never break, whatever the examples say):
 - Name their company in the body at least once, spelled exactly as given.
 - 70–120 words. Plain text. First name greeting. No "I hope this finds you well". No exclamation marks.
 - Subject: 3–7 words, lowercase-ish, specific to them, not salesy.
-Past corrections from the Growth Lead are evidence of what they prefer; follow their patterns, not their exact sentences.`;
+Past corrections from the Growth Lead are evidence of what they prefer; follow their patterns, not their exact sentences.${UNTRUSTED_RULE}`;
 
 export async function draftOutreach(companyId: string, opts: { extraNote?: string } = {}) {
   const s = await getSettings();
@@ -38,7 +40,8 @@ ${x.sent ? `Growth Lead sent instead:\n${x.sent}` : "Growth Lead REJECTED this d
 Why: ${x.why || "not given"}`).join("\n\n")
     : "No past corrections yet.";
 
-  const out = await geminiJSON<{ subject: string; body: string; hook_used: string }>({
+  const avoid = s.bannedPhrases.slice(0, 40).map((x) => `"${x}"`).join(", ");
+  const write = (problems: Problem[]) => geminiJSON<{ subject: string; body: string; hook_used: string }>({
     system: SYSTEM,
     model: SMART_MODEL,
     temperature: 0.5,
@@ -49,13 +52,14 @@ Why: ${x.why || "not given"}`).join("\n\n")
 RECIPIENT: ${contact.first_name || ""} ${contact.last_name || ""}, ${contact.position || "unknown role"} at ${c.name} (${c.domain})
 
 EVIDENCE:
-- Product: ${ev.product_summary || "unknown"}
+${untrusted(`research on ${c.domain}`, `- Product: ${ev.product_summary || "unknown"}
 - Buyer: ${ev.is_b2b_saas?.buyer || "unknown"}
 - Funding: ${JSON.stringify(ev.funding || null)}
 - Stage signal: ${ev.stage_signal?.value || "unknown"}
 - Certification: ${ev.already_certified?.value === false ? "no certification named on their site" : "unknown"}
+- Open security or compliance roles on their job board: ${ev.hiring?.roles?.length ? ev.hiring.roles.map((r) => r.title).join("; ") : "none found"}
 - Hooks: ${JSON.stringify(ev.hooks || [])}
-- Scored signals: ${signals.filter((x) => x.points > 0).map((x) => `${x.label} (${x.points}/${x.max}): ${x.reason}`).join(" | ")}
+- Scored signals: ${signals.filter((x) => x.points > 0).map((x) => `${x.label} (${x.points}/${x.max}): ${x.reason}`).join(" | ")}`)}
 
 PAST CORRECTIONS (most similar situations):
 ${exampleText}
@@ -63,15 +67,25 @@ ${opts.extraNote ? `\nGROWTH LEAD NOTE FOR THIS REDRAFT: ${opts.extraNote}\n` : 
 Sign off exactly with:
 ${s.signature}
 
-Return {"subject","body","hook_used"}.`,
+Never use these phrases: ${avoid}.
+${problems.length ? `Your last version was refused: ${problems.map((p) => p.text).join("; ")}. Fix that.\n` : ""}Return {"subject","body","hook_used"}.`,
   });
+  // The same checks the sender uses. One retry with the reasons, then it goes to Review with the problems shown.
+  const check = (x: { subject: string; body: string }) => checkEmail({ subject: String(x.subject || ""), body: String(x.body || ""), kind: "outreach" }, checkRules(s));
+  let out = await write([]);
+  let problems = check(out);
+  if (problems.length) {
+    const second = await write(problems);
+    const left = check(second);
+    if (left.length <= problems.length) { out = second; problems = left; }
+  }
 
   await db().from("drafts").update({ status: "superseded" }).eq("company_id", companyId).eq("kind", "outreach").eq("status", "pending");
   const { data: d } = await db().from("drafts").insert({
     company_id: companyId, contact_id: contact.id, kind: "outreach",
     subject: out.subject, body: out.body, model: SMART_MODEL,
     corrections_used: examples.map((x) => x.id),
-    prompt_meta: { hook_used: out.hook_used, situation, examples: examples.map((x) => ({ id: x.id, score: x.score })) },
+    prompt_meta: { checks: problems, hook_used: out.hook_used, situation, examples: examples.map((x) => ({ id: x.id, score: x.score })) },
   }).select().single();
   await db().from("companies").update({ status: "in_review", status_reason: null }).eq("id", companyId);
   return d;

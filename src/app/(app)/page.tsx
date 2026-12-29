@@ -2,11 +2,13 @@ import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import { ChevronRight } from "lucide-react";
 import { db } from "@/lib/db";
-import { funnel, disagreement, costs } from "@/lib/metrics";
+import { funnel, disagreement, costs, activity } from "@/lib/metrics";
+import { weekly } from "@/lib/series";
+import { ActivityChart } from "./activity-chart";
 import { integrationStatus } from "@/lib/health";
 import { PageHeader, Panel, Pill, StatusPill, TextLink, Empty, Notice, stateTone } from "@/components/ui";
 import { RunControls } from "@/components/client";
-import type { AgentState } from "@/lib/types";
+import { KIND_LABEL, type AgentState } from "@/lib/types";
 
 type Person = { first_name: string | null; last_name: string | null; position: string | null } | null;
 const nameOf = (p: Person) => [p?.first_name, p?.last_name].filter(Boolean).join(" ");
@@ -41,7 +43,7 @@ function Group({ label, n, href, children }: { label: string; n: number; href: s
 }
 
 export default async function Overview() {
-  const [f, d, c, health, { data: needs, count: decide }, { data: runs }, { count: queued }, { data: pending }, { data: attention }] = await Promise.all([
+  const [f, d, c, health, { data: needs, count: decide }, { data: runs }, { count: queued }, { data: pending }, { data: attention }, days] = await Promise.all([
     funnel(),
     disagreement(),
     costs(7),
@@ -51,6 +53,7 @@ export default async function Overview() {
     db().from("companies").select("id", { count: "exact", head: true }).in("status", ["discovered", "scored", "contact_found"]),
     db().from("drafts").select("id,kind,subject,thread_id,created_at, companies(name,score), contacts(first_name,last_name,position)").eq("status", "pending").order("created_at", { ascending: true }),
     db().from("threads").select("id,subject,state,last_message_at, companies(name), contacts(first_name,last_name,position)").eq("needs_attention", true).order("last_message_at", { ascending: false }),
+    activity(84),
   ]);
   // Cost per run: everything spent from a run's start until the next run started (research happens after discovery).
   const oldest = runs?.length ? runs[runs.length - 1].started_at : new Date().toISOString();
@@ -90,7 +93,7 @@ export default async function Overview() {
       {missing.length > 0 && (
         <Notice tone="hold">
           {missing.length} connection{missing.length > 1 ? "s" : ""} not connected: {missing.map((m) => m.label).join(", ")}.{" "}
-          <Link href="/settings#connections" className="font-medium underline underline-offset-2">Open Settings</Link>
+          <Link href="/setup" className="font-medium underline underline-offset-2">Open the setup checklist</Link>
         </Notice>
       )}
 
@@ -109,7 +112,7 @@ export default async function Overview() {
                 {drafts.slice(0, 4).map((x) => {
                   const co = x.companies as unknown as { name: string; score: number | null } | null;
                   const p = x.contacts as unknown as Person;
-                  return <Task key={x.id} href={`/review?draft=${x.id}`} title={co?.name || "Unknown company"} detail={[nameOf(p), p?.position, x.subject].filter(Boolean).join(" · ")} badge={x.kind === "reply" ? <Pill tone="accent">Agent reply</Pill> : co?.score != null ? <span className="tabular text-[13px] text-muted">Score <b className="font-semibold text-ink">{co.score}</b></span> : null} />;
+                  return <Task key={x.id} href={`/review?draft=${x.id}`} title={co?.name || "Unknown company"} detail={[nameOf(p), p?.position, x.subject].filter(Boolean).join(" · ")} badge={x.kind !== "outreach" ? <Pill tone="accent">{KIND_LABEL[x.kind]}</Pill> : co?.score != null ? <span className="tabular text-[13px] text-muted">Score <b className="font-semibold text-ink">{co.score}</b></span> : null} />;
                 })}
               </Group>
               <Group label="Companies to decide on" n={decide || 0} href="/companies?view=attention">
@@ -168,6 +171,8 @@ export default async function Overview() {
         </div>
       </div>
 
+      <ActivityChart days={days.slice(-30)} weeks={weekly(days)} />
+
       <Panel title="Recent runs" className="mt-5">
         {runs?.length ? (
           <ul>
@@ -175,7 +180,7 @@ export default async function Overview() {
               const cost = runCost(i);
               return (
                 <li key={r.id} className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 border-t border-line px-4 py-3 md:px-5">
-                  <span className="w-24 font-medium">{r.kind === "cron" ? "Daily run" : "Manual run"}</span>
+                  <span className="w-24 font-medium">{r.kind === "cron" ? "Daily run" : r.kind === "background" ? "Background" : "Manual run"}</span>
                   <span className="w-32 text-[13px] text-muted">{formatDistanceToNow(new Date(r.started_at), { addSuffix: true })}</span>
                   <span className={`min-w-[220px] flex-1 text-[13px] [overflow-wrap:anywhere] ${r.status === "failed" ? "text-stop" : "text-ink-2"}`}>
                     {r.status === "failed" ? `Failed: ${r.error}` : r.stats?.added != null ? `${r.stats.added} added from ${r.stats.results} articles` : r.status}

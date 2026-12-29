@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "./db";
 import { getSettings } from "./settings";
 import { startOfWeek, format } from "date-fns";
+import { dailySeries } from "./series";
 
 export async function funnel() {
   const { data } = await db().from("companies").select("status");
@@ -69,4 +70,13 @@ export async function costs(days = 7) {
     errors: (data || []).filter((r) => r.status === "error").length,
     calls: data?.length || 0,
   };
+}
+
+/** Emails sent and real replies per day. Pretend replies and bounces are left out. */
+export async function activity(days = 30) {
+  const s = await getSettings();
+  const since = new Date(Date.now() - (days + 1) * 86400_000).toISOString();
+  const { data } = await db().from("messages").select("direction,created_at,from_email,classification").gte("created_at", since).order("created_at", { ascending: false }).limit(5000);
+  const rows = (data || []).filter((m) => m.from_email !== "simulated@prospect.test" && (m.classification as { intent?: string } | null)?.intent !== "bounce");
+  return dailySeries(rows.map((m) => ({ at: m.created_at as string, kind: m.direction === "outbound" ? "sent" as const : "reply" as const })), days, s.timezone);
 }

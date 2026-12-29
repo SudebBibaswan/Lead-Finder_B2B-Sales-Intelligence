@@ -96,8 +96,13 @@ export async function runDiscovery(kind = "discover") {
 
 /** Daily cron: discover, process what fits in the budget, poll replies. */
 export async function dailyRun() {
-  const d = await runDiscovery("cron");
-  const t = await tick(200_000);
+  // Each step stands alone: a failed search must not stop reply checks or emails you already approved.
+  const errors: string[] = [];
+  const note = (step: string, e: unknown) => { console.error(`daily run, ${step}:`, e); errors.push(`${step}: ${String((e as Error)?.message || e).slice(0, 200)}`); };
+  let discovery: unknown = null;
+  try { discovery = (await runDiscovery("cron")).stats; } catch (e) { note("search", e); }
+  let t: unknown = null;
+  try { t = await tick(200_000); } catch (e) { note("queue", e); }
   let replies: { newMessages: number } = { newMessages: 0 };
   try { replies = await pollReplies(); } catch { /* google not connected */ }
   let sent = {};
@@ -106,5 +111,5 @@ export async function dailyRun() {
   try { followUps = await draftDueFollowUps(); } catch { /* tried again next time */ }
   let meetings = { checked: false, booked: 0 };
   try { meetings = await syncCalBookings(); } catch { /* cal not set up */ }
-  return { discovery: d.stats, tick: t, replies, sent, followUps, meetings };
+  return { discovery, tick: t, replies, sent, followUps, meetings, errors };
 }

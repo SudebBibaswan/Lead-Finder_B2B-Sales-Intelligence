@@ -276,3 +276,17 @@ describe("importing contacts", () => {
     expect(net.sent).toHaveLength(0);
   });
 });
+
+describe("the daily run on the deployed copy", () => {
+  it("still sends what you approved when the company search fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.doMock("@/lib/pipeline/discover", () => ({ discover: async () => { throw new Error("Tavily 401"); } }));
+    store.runs = [];
+    await approve();
+    const { dailyRun } = await import("@/lib/pipeline/runner");
+    const r = await dailyRun();
+    expect(r.errors[0]).toBe("search: Tavily 401");
+    expect(store.runs[0].status).toBe("failed");
+    expect(net.sent).toHaveLength(1);
+  });
+});

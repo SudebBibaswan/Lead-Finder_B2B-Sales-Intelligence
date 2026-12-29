@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "./db";
+import { DEFAULT_OPT_OUT, type CheckRules } from "./pipeline/checks";
 
 export type Signal = { key: string; label: string; max: number; guide: string };
 
@@ -45,6 +46,25 @@ export type Settings = {
   disagreementAlert: number;
   correctionsK: number;
   correctionsFloor: number;
+  /** Seconds between approving an email and sending it, when it can still be undone. */
+  undoSeconds: number;
+  optOutLine: string;
+  bannedPhrases: string[];
+  allowedLinkHosts: string[];
+  emailMaxWords: number;
+  /** Sending stops by itself at this share of bounces, once there are at least bounceMinCount. */
+  bounceStopPercent: number;
+  bounceMinCount: number;
+  followUpsEnabled: boolean;
+  /** Working days to wait before each follow-up. The number of entries is the number of follow-ups. */
+  followUpDays: number[];
+  officeHoursOnly: boolean;
+  sendHourStart: number;
+  sendHourEnd: number;
+  jobBoardsEnabled: boolean;
+  backgroundEnabled: boolean;
+  /** Search funding news once a day on weekdays while the app is open. Uses Tavily, Gemini and Hunter credits. */
+  backgroundDiscovery: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -113,6 +133,24 @@ export const DEFAULT_SETTINGS: Settings = {
   disagreementAlert: 40,
   correctionsK: 5,
   correctionsFloor: 0.55,
+  undoSeconds: 30,
+  optOutLine: DEFAULT_OPT_OUT,
+  bannedPhrases: [
+    "I hope this finds you well", "hope this email finds you", "I hope you're well", "just checking in", "just following up", "circle back", "touch base", "bumping this",
+    "quick question", "game-changer", "game changer", "revolutionary", "cutting-edge", "synergy", "guaranteed", "we guarantee", "100% compliant", "risk-free", "act now", "limited time", "as an AI",
+  ],
+  allowedLinkHosts: ["sprinto.com"],
+  emailMaxWords: 160,
+  bounceStopPercent: 5,
+  bounceMinCount: 2,
+  followUpsEnabled: true,
+  followUpDays: [3, 5],
+  officeHoursOnly: true,
+  sendHourStart: 9,
+  sendHourEnd: 17,
+  jobBoardsEnabled: true,
+  backgroundEnabled: true,
+  backgroundDiscovery: true,
 };
 
 export async function getSettings(): Promise<Settings> {
@@ -126,6 +164,17 @@ export async function saveSettings(patch: Partial<Settings>) {
   const { error } = await db().from("settings").upsert({ id: 1, data: next, updated_at: new Date().toISOString() });
   if (error) throw new Error(error.message);
   return next;
+}
+
+/** The rules for checkEmail. Your own booking page always counts as an allowed link. */
+export function checkRules(s: Settings): CheckRules {
+  const booking = process.env.CAL_BOOKING_URL?.trim().replace(/^https?:\/\//, "").split("/")[0];
+  return { bannedPhrases: s.bannedPhrases, allowedLinkHosts: [...s.allowedLinkHosts, ...(booking ? [booking] : [])], emailMaxWords: s.emailMaxWords, signature: s.signature };
+}
+
+/** Which kind of address emails go to right now. */
+export function sendMode(s: Settings): "demo" | "test" | "live" {
+  return demoOn(s) ? "demo" : s.testMode || liveLocked() ? "test" : "live";
 }
 
 /** Hard rule: competitors (by domain or name) are never researched or contacted. Returns the matched entry. */

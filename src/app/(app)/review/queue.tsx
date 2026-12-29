@@ -7,17 +7,24 @@ import { diffWords } from "diff";
 import clsx from "clsx";
 import { Button, post, toast } from "@/components/client";
 import { Empty, LinkButton, Pill, Quote, ScoreBar, TextLink, deduction } from "@/components/ui";
-import type { Evidence, SignalScore } from "@/lib/types";
+import { useOutbox } from "@/components/outbox";
+import { checkEmail, withOptOut, withoutSignature, type CheckRules, type EmailKind } from "@/lib/pipeline/checks";
+import { KIND_LABEL, type Evidence, type SignalScore } from "@/lib/types";
 
 export type ReviewItem = {
   id: string;
-  kind: "outreach" | "reply";
+  kind: EmailKind;
   subject: string;
   body: string;
+  /** What you had written before an undo or a failed send. */
+  final_subject: string | null;
+  final_body: string | null;
+  /** When it would leave, if that isn't right away. */
+  goesOut: string | null;
   thread_id: string | null;
   pending_action: { type: string; start?: string; slots?: string[] } | null;
   corrections_used: string[];
-  prompt_meta: { hook_used?: string; classification?: { intent: string; summary: string } };
+  prompt_meta: { hook_used?: string; send_error?: string | null; step?: number; classification?: { intent: string; summary: string } };
   companies: { id: string; name: string; domain: string; funding_stage: string | null; segment: string | null; score: number | null; signals: SignalScore[]; evidence: Evidence };
   contacts: { first_name: string | null; last_name: string | null; email: string; position: string | null; ladder_rung: number | null } | null;
   messages: { direction: string; body: string; created_at: string }[];
@@ -25,21 +32,28 @@ export type ReviewItem = {
 
 const TAGS = ["Too generic", "Wrong angle", "Too pushy", "Too long", "Factual error", "Wrong person", "Bad timing", "Tone"];
 
+const TABS: { kind: EmailKind; label: string; empty: string; hint: string; href: string; link: string }[] = [
+  { kind: "outreach", label: "First emails", empty: "No drafts to review", hint: "Drafts appear here once a qualified company has a decision-maker.", href: "/companies?view=qualified", link: "See qualified companies" },
+  { kind: "follow_up", label: "Follow-ups", empty: "No follow-ups waiting", hint: "If someone doesn't answer, a follow-up is drafted after the number of working days in Settings. It waits here for your approval.", href: "/settings#followups", link: "Follow-up settings" },
+  { kind: "reply", label: "Agent replies", empty: "No agent replies waiting", hint: "When a prospect replies, the agent drafts the next message here for your approval.", href: "/conversations", link: "Open conversations" },
+];
+
 type Edit = { subject: string; body: string };
 const who = (c: ReviewItem["contacts"]) => [c?.first_name, c?.last_name].filter(Boolean).join(" ");
 
-export function ReviewQueue({ items, timezone, goesTo, start }: { items: ReviewItem[]; timezone: string; goesTo: string | null; start?: string }) {
+export function ReviewQueue({ items, timezone, goesTo, start, rules, optOut }: { items: ReviewItem[]; timezone: string; goesTo: string | null; start?: string; rules: CheckRules; optOut: string }) {
   const router = useRouter();
+  const { refresh: refreshOutbox, pause } = useOutbox();
   const first = items.find((i) => i.id === start);
-  const [tab, setTab] = useState<"outreach" | "reply">(first?.kind || (items.some((i) => i.kind === "outreach") || !items.length ? "outreach" : "reply"));
+  const [tab, setTab] = useState<EmailKind>(first?.kind || TABS.find((t) => items.some((i) => i.kind === t.kind))?.kind || "outreach");
   const list = useMemo(() => items.filter((i) => i.kind === tab), [items, tab]);
   const [activeId, setActiveId] = useState<string | null>(first?.id || list[0]?.id || null);
   const active = list.find((i) => i.id === activeId) || list[0] || null;
 
   // Edits are kept per draft, so moving to another one and back doesn't lose them.
   const [edits, setEdits] = useState<Record<string, Edit>>({});
-  const subject = active ? (edits[active.id]?.subject ?? active.subject) : "";
-  const body = active ? (edits[active.id]?.body ?? active.body) : "";
+  const subject = active ? (edits[active.id]?.subject ?? active.final_subject ?? active.subject) : "";
+  const body = active ? (edits[active.id]?.body ?? active.final_body ?? active.body) : "";
   const change = (patch: Partial<Edit>) => active && setEdits((x) => ({ ...x, [active.id]: { subject, body, ...patch } }));
   const [tags, setTags] = useState<string[]>([]);
   const [note, setNote] = useState("");
@@ -51,15 +65,20 @@ export function ReviewQueue({ items, timezone, goesTo, start }: { items: ReviewI
   useEffect(() => { setTags([]); setNote(""); setError(null); setRejecting(false); }, [active?.id]);
 
   const edited = !!active && (subject !== active.subject || body !== active.body);
-  const words = body.trim() ? body.trim().split(/\s+/).length : 0;
+  const plain = withoutSignature(body, rules.signature).trim();
+  const words = plain ? plain.split(/\s+/).length : 0;
+  const problems = active ? checkEmail({ subject, body, kind: active.kind }, rules) : [];
+  const cold = active && active.kind !== "reply";
 
   async function act(kind: "approve" | "reject" | "redraft") {
     if (!active) return;
+    if (kind === "approve" && problems.length) { setError("Fix the points above first."); return; }
     setBusy(kind); setError(null);
     try {
       if (kind === "approve") await post(`/api/drafts/${active.id}/approve`, { subject, body, tags, note });
       else await post(`/api/drafts/${active.id}/reject`, { tags, note, redraft: kind === "redraft" });
-      toast(kind === "approve" ? `Sent to ${goesTo || active.contacts?.email}` : kind === "redraft" ? `Rejected. A new draft for ${active.companies.name} is ready.` : `Draft for ${active.companies.name} rejected`);
+      if (kind === "approve") void refreshOutbox(); // the undo bar takes it from here
+      else toast(kind === "redraft" ? `Rejected. A new draft for ${active.companies.name} is ready.` : `Draft for ${active.companies.name} rejected`);
       const idx = list.findIndex((i) => i.id === active.id);
       setActiveId(list[idx + 1]?.id || list[idx - 1]?.id || null);
       router.refresh();
@@ -80,27 +99,27 @@ export function ReviewQueue({ items, timezone, goesTo, start }: { items: ReviewI
       if (e.key === "k") setActiveId(list[Math.max(0, idx - 1)]?.id || null);
       if (e.key === "e") { e.preventDefault(); bodyRef.current?.focus(); }
       if (e.key === "a" && !busy && !rejecting) act("approve");
-      if (e.key === "r") setRejecting(true);
+      if (e.key === "r" && !busy) setRejecting(true);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const counts = { outreach: items.filter((i) => i.kind === "outreach").length, reply: items.filter((i) => i.kind === "reply").length };
+  const shown = TABS.find((t) => t.kind === tab)!;
   const pos = active ? list.findIndex((i) => i.id === active.id) + 1 : 0;
 
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <div role="group" aria-label="Draft type" className="inline-flex gap-0.5 rounded-[10px] bg-sunken p-1">
-          {(["outreach", "reply"] as const).map((k) => (
+          {TABS.map(({ kind: k, label }) => (
             <button
               key={k}
               aria-pressed={tab === k}
               onClick={() => { setTab(k); setActiveId(items.find((i) => i.kind === k)?.id || null); }}
               className={clsx("h-8 rounded-[7px] px-3 text-[14px] transition-colors duration-150 max-md:h-10", tab === k ? "bg-surface font-medium text-ink shadow-[var(--shadow-card)]" : "text-muted hover:text-ink")}
             >
-              {k === "outreach" ? "First emails" : "Agent replies"} <span className="tabular ml-0.5 text-muted">{counts[k]}</span>
+              {label} <span className="tabular ml-0.5 text-muted">{items.filter((i) => i.kind === k).length}</span>
             </button>
           ))}
         </div>
@@ -108,15 +127,15 @@ export function ReviewQueue({ items, timezone, goesTo, start }: { items: ReviewI
         <span className="ml-auto hidden items-center gap-3 text-[13px] text-muted lg:flex">
           <span className="flex items-center gap-1"><span className="kbd">J</span><span className="kbd">K</span> move</span>
           <span className="flex items-center gap-1"><span className="kbd">E</span> edit</span>
-          <span className="flex items-center gap-1"><span className="kbd">A</span> send</span>
+          <span className="flex items-center gap-1"><span className="kbd">A</span> approve</span>
           <span className="flex items-center gap-1"><span className="kbd">R</span> reject</span>
         </span>
       </div>
 
       {!active ? (
         <div className="rounded-[12px] border border-line bg-surface">
-          <Empty title={tab === "outreach" ? "No drafts to review" : "No agent replies waiting"} action={<LinkButton href={tab === "outreach" ? "/companies?view=qualified" : "/conversations"}>{tab === "outreach" ? "See qualified companies" : "Open conversations"}</LinkButton>}>
-            {tab === "outreach" ? "Drafts appear here once a qualified company has a decision-maker." : "When a prospect replies, the agent drafts the next message here for your approval."}
+          <Empty title={shown.empty} action={<LinkButton href={shown.href}>{shown.link}</LinkButton>}>
+            {shown.hint}
           </Empty>
         </div>
       ) : (
@@ -127,8 +146,8 @@ export function ReviewQueue({ items, timezone, goesTo, start }: { items: ReviewI
               return (
                 <li key={i.id} className="shrink-0 xl:border-b xl:border-line xl:last:border-0">
                   <button onClick={() => setActiveId(i.id)} aria-current={on ? "true" : undefined} className={clsx("w-[200px] rounded-[10px] border px-3.5 py-2.5 text-left transition-colors duration-150 xl:w-full xl:rounded-none xl:border-0", on ? "border-accent bg-accent-soft" : "border-line bg-surface hover:bg-paper")}>
-                    <span className="flex items-center gap-2"><span className={clsx("min-w-0 flex-1 truncate font-medium", on && "text-accent")}>{i.companies.name}</span>{edits[i.id] && (edits[i.id].body !== i.body || edits[i.id].subject !== i.subject) ? <span className="text-[12px] text-hold">Edited</span> : i.companies.score != null && <span className="tabular text-[13px] text-muted">{i.companies.score}</span>}</span>
-                    <span className="block truncate text-[13px] text-muted">{i.kind === "reply" ? i.prompt_meta.classification?.intent?.replace(/_/g, " ") : i.contacts?.position}</span>
+                    <span className="flex items-center gap-2"><span className={clsx("min-w-0 flex-1 truncate font-medium", on && "text-accent")}>{i.companies.name}</span>{((edits[i.id]?.body ?? i.final_body ?? i.body) !== i.body || (edits[i.id]?.subject ?? i.final_subject ?? i.subject) !== i.subject) ? <span className="text-[12px] text-hold">Edited</span> : i.companies.score != null && <span className="tabular text-[13px] text-muted">{i.companies.score}</span>}</span>
+                    <span className="block truncate text-[13px] text-muted">{i.kind === "follow_up" ? `${KIND_LABEL.follow_up}${i.prompt_meta.step ? ` ${i.prompt_meta.step}` : ""}` : i.kind === "reply" ? i.prompt_meta.classification?.intent?.replace(/_/g, " ") : i.contacts?.position}</span>
                   </button>
                 </li>
               );
@@ -136,7 +155,7 @@ export function ReviewQueue({ items, timezone, goesTo, start }: { items: ReviewI
           </ol>
 
           <div className="min-w-0">
-            {active.kind === "reply" && active.messages.length > 0 && (
+            {active.kind !== "outreach" && active.messages.length > 0 && (
               <section aria-label="Conversation so far" className="mb-3 flex max-h-[260px] flex-col gap-2 overflow-y-auto rounded-[12px] border border-line bg-surface p-3" tabIndex={0}>
                 {active.messages.map((m, i) => (
                   <div key={i} className={clsx("max-w-[88%] rounded-[10px] px-3.5 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]", m.direction === "inbound" ? "self-start bg-mark-soft" : "self-end bg-sunken")}>
@@ -145,6 +164,15 @@ export function ReviewQueue({ items, timezone, goesTo, start }: { items: ReviewI
                   </div>
                 ))}
               </section>
+            )}
+
+            {active.prompt_meta.send_error && <p role="alert" className="mb-3 rounded-[10px] border border-stop/25 bg-stop-soft px-4 py-3 text-stop [overflow-wrap:anywhere]"><b className="font-semibold">Not sent.</b> {active.prompt_meta.send_error}</p>}
+
+            {problems.length > 0 && (
+              <div role="status" className="mb-3 rounded-[12px] border border-stop/25 bg-stop-soft px-4 py-3 text-stop md:px-5">
+                <p className="font-medium">Fix {problems.length === 1 ? "this" : `these ${problems.length}`} before it can be approved</p>
+                <ul className="mt-1 list-disc pl-5 [overflow-wrap:anywhere]">{problems.map((p) => <li key={p.text}>{p.text}</li>)}</ul>
+              </div>
             )}
 
             <div className="overflow-hidden rounded-[12px] border border-line-strong bg-surface">
@@ -165,9 +193,10 @@ export function ReviewQueue({ items, timezone, goesTo, start }: { items: ReviewI
                 className="letter block min-h-[280px] w-full resize-y bg-transparent px-4 py-5 !outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--color-accent)] md:px-6"
               />
               <div className="flex items-center justify-between gap-3 border-t border-line px-4 py-2 text-[13px] text-muted md:px-6">
-                <span className="tabular">{words} words</span>
-                {edited && <button className="inline-flex h-7 items-center gap-1.5 font-medium text-accent hover:underline" onClick={() => setEdits((x) => { const y = { ...x }; delete y[active.id]; return y; })}><RotateCcw className="size-3.5" aria-hidden />Undo my edits</button>}
+                <span className="tabular">{words} words without the signature</span>
+                {edited && <button className="inline-flex h-7 items-center gap-1.5 font-medium text-accent hover:underline" onClick={() => setEdits((x) => ({ ...x, [active.id]: { subject: active.subject, body: active.body } }))}><RotateCcw className="size-3.5" aria-hidden />Undo my edits</button>}
               </div>
+              {cold && withOptOut(body, optOut) !== body && <p className="border-t border-line px-4 py-2.5 text-[13px] text-muted md:px-6">Added when it&apos;s sent: “{optOut}”</p>}
               {active.pending_action?.type === "book_meeting" && active.pending_action.start && (
                 <div className="flex items-center gap-2 border-t border-line bg-accent-soft px-4 py-3 text-accent md:px-6">
                   <CalendarCheck className="size-4 shrink-0" aria-hidden /> Sending also books a meeting for {new Intl.DateTimeFormat("en-GB", { timeZone: timezone, dateStyle: "medium", timeStyle: "short" }).format(new Date(active.pending_action.start))}.
@@ -198,22 +227,22 @@ export function ReviewQueue({ items, timezone, goesTo, start }: { items: ReviewI
               {error && <p role="alert" className="mb-2 text-stop">{error}</p>}
               {!rejecting ? (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                  <Button variant="primary" disabled={!!busy} onClick={() => act("approve")}>
+                  <Button variant="primary" disabled={!!busy || problems.length > 0} onClick={() => act("approve")}>
                     {busy === "approve" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Check className="size-4" aria-hidden />}
-                    {edited ? "Send edited version" : "Approve and send"}
+                    {edited ? "Approve edited version" : "Approve"}
                   </Button>
                   <Button variant="danger" disabled={!!busy} onClick={() => setRejecting(true)}><X className="size-4" aria-hidden />Reject</Button>
-                  <p className={clsx("min-w-0 flex-[1_1_200px] text-[13px] [overflow-wrap:anywhere]", goesTo ? "text-hold" : "text-muted")}>{goesTo ? `Test: goes to ${goesTo}, not to the prospect.` : `Goes to ${active.contacts?.email} right away.`}</p>
+                  <p className={clsx("min-w-0 flex-[1_1_200px] text-[13px] [overflow-wrap:anywhere]", goesTo ? "text-hold" : "text-muted")}>{goesTo ? `Test: goes to ${goesTo}, not to the prospect.` : `Goes to ${active.contacts?.email}${active.goesOut ? `, ${active.goesOut}` : ""}.`} {pause.paused ? "Sending is paused, so it waits." : active.goesOut ? "" : "You get a moment to undo."}</p>
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
-                  {active.kind === "outreach" && (
+                  {active.kind !== "reply" && (
                     <Button variant="primary" disabled={!!busy || (!tags.length && !note)} title={!tags.length && !note ? "Pick a reason or write a note first" : undefined} onClick={() => act("redraft")}>
                       {busy === "redraft" && <Loader2 className="size-4 animate-spin" aria-hidden />}Reject and write a new draft
                     </Button>
                   )}
                   <Button variant="danger" disabled={!!busy} onClick={() => act("reject")}>
-                    {busy === "reject" && <Loader2 className="size-4 animate-spin" aria-hidden />}{active.kind === "outreach" ? "Reject, don't contact" : "Reject, I'll reply myself"}
+                    {busy === "reject" && <Loader2 className="size-4 animate-spin" aria-hidden />}{active.kind === "outreach" ? "Reject, don't contact" : active.kind === "follow_up" ? "Reject, no more follow-ups" : "Reject, I'll reply myself"}
                   </Button>
                   <Button variant="ghost" onClick={() => setRejecting(false)}>Cancel</Button>
                 </div>
@@ -266,7 +295,7 @@ function Dossier({ item }: { item: ReviewItem }) {
           <p className="mt-1.5 text-muted">{item.prompt_meta.classification.summary}</p>
         </section>
       )}
-      {item.kind === "outreach" && (
+      {item.kind !== "reply" && (
         <section>
           <h2 className="text-[15px] font-semibold">Check the claims</h2>
           <p className="mt-0.5 text-[13px] text-muted">These are the exact words found. Cut any claim that isn&apos;t here.</p>

@@ -13,6 +13,12 @@ Built for the Masters' Union AIAS Sprinto case (Sessions 1–4).
 | Feedback loop: act → signal → capture → store → retrieve → apply | `lib/pipeline/learning.ts`, `match_corrections()` SQL (pgvector + full-text, score floor, recency) |
 | Disagreement score per kind of case per week | `/learning`, `lib/metrics.ts` |
 | Fixed rules that never come from learning | `hardRules()`: suppression list, Zoho CRM customer / open deal / recent contact |
+| Checks before sending: placeholders, banned phrases, links, length | `lib/pipeline/checks.ts` |
+| Undo, one send per draft, pause, office hours, several mailboxes | `lib/pipeline/outbox.ts`, `lib/state.ts`, `lib/pipeline/hours.ts` |
+| Bounces, and the automatic stop | `lib/agent/bounces.ts` |
+| Follow-ups | `lib/pipeline/followups.ts` |
+| Job boards, dated findings, CSV import | `lib/integrations/jobboards.ts`, `lib/pipeline/findings.ts`, `import.ts` |
+| Background work | `lib/worker.ts`, started by `instrumentation.ts` |
 | Reply agent: tools with 4-part descriptions, state object, retry table, caps | `lib/agent/graph.ts` (LangGraph), `tools.ts` |
 
 ## Stack
@@ -25,7 +31,7 @@ Next.js 15 on Vercel · Supabase (Postgres, pgvector) · Gemini · Tavily · Hun
 
 ### 1. Supabase
 1. Create a project at supabase.com.
-2. SQL Editor → paste `supabase/migrations/0001_init.sql` → Run.
+2. SQL Editor → run each file in `supabase/migrations/` in order, starting with `0001_init.sql`. They are safe to run again.
 3. Project Settings → API: copy the URL, `anon` key and `service_role` key.
 
 ### 2. Google (Gmail + Calendar)
@@ -61,7 +67,19 @@ Create API keys at aistudio.google.com, tavily.com and hunter.io.
 5. Reply to that email from your test inbox, then Conversations → **Check for replies**. Or use **Test the agent with a pretend reply** on any conversation.
 6. Approve the agent's reply in Review → Agent replies. A confirmation also books the calendar invite.
 
-Turn test mode off only after several sends look right.
+Turn test mode off only after several sends look right. **Setup** in the menu shows which steps are left.
+
+## How an email leaves the app
+1. You approve it in Review. Code checks it for unfinished placeholders, banned phrases, links to other sites and length. A problem has to be fixed first.
+2. It waits for the undo time (30 seconds by default). A real first email or follow-up also waits for office hours where the company is.
+3. Right before sending, the app reads the inbox. If the person replied, a waiting follow-up is cancelled. If the inbox can't be read, nothing goes out.
+4. The send is written to the database first, and the database allows one per draft. If Gmail doesn't confirm it, the app asks you to look in your Sent folder and never repeats it by itself.
+5. The opt-out line is added to every first email and follow-up.
+
+**Pause all sending** is on every page. The app also pauses itself when too many emails bounce. Real sending needs Gmail with reply reading on, because otherwise replies, opt-outs and bounces would be missed.
+
+## Background work
+While the app is open on your computer it checks replies every 10 minutes, works through the queue, drafts follow-ups, looks at job boards, and searches for new companies once each weekday. Settings → Background work shows each job and lets you turn them off. `OUTREACH_WORKER=off` turns the whole worker off, including the background sender; approved emails then go out while a page is open. A copy on Vercel has no worker: there the daily cron and an open page do the sending.
 
 ## Local development
 ```bash
@@ -70,3 +88,10 @@ npm install
 npm run dev
 ```
 Add `http://localhost:3000/api/google/callback` to the Google OAuth client.
+
+```bash
+npm test             # the tests answer every outside service themselves, so nothing is sent and no keys are needed
+npx tsc --noEmit
+npm run lint
+```
+GitHub runs these and a production build on every pull request (`.github/workflows/test.yml`).

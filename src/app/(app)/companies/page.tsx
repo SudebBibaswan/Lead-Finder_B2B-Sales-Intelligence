@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { PageHeader } from "@/components/ui";
 import { AddDomains } from "./add-domains";
+import { ImportCsv } from "./import-csv";
 import { CompanyTable, type Row } from "./table";
 
 export const metadata = { title: "Companies" };
@@ -13,7 +14,7 @@ export default async function Companies() {
     .limit(500);
   return (
     <>
-      <PageHeader title="Companies" sub="Every company the agent has looked at, and the reason behind each decision." actions={<AddDomains />} />
+      <PageHeader title="Companies" sub="Every company the agent has looked at, and the reason behind each decision." actions={<><ImportCsv /><AddDomains /></>} />
       <CompanyTable rows={(data || []) as unknown as Row[]} />
     </>
   );

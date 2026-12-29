@@ -5,6 +5,8 @@ import { Loader2, Send, CalendarCheck } from "lucide-react";
 import clsx from "clsx";
 import { Button, post } from "@/components/client";
 import { PageHeader, Notice, Panel, Pill, Quote, SourceLink, StatusPill, hostPath, stateTone } from "@/components/ui";
+import { useOutbox } from "@/components/outbox";
+import { KIND_LABEL } from "@/lib/types";
 import type { LiveSnapshot } from "@/lib/live";
 
 const NEED = 3;
@@ -238,6 +240,7 @@ function Counters({ d }: { d: LiveSnapshot }) {
 }
 
 function DraftCard({ draft, onDone }: { draft: LiveSnapshot["drafts"][number]; onDone: () => Promise<void> }) {
+  const { refresh: refreshOutbox } = useOutbox();
   const [subject, setSubject] = useState(draft.subject);
   const [body, setBody] = useState(draft.body);
   const [busy, setBusy] = useState(false);
@@ -245,15 +248,15 @@ function DraftCard({ draft, onDone }: { draft: LiveSnapshot["drafts"][number]; o
   const edited = subject !== draft.subject || body !== draft.body;
   return (
     <div className="border-t border-line px-4 py-3.5 md:px-5">
-      <div className="mb-1.5 flex items-center gap-2"><span className="font-semibold">{draft.company}</span><Pill tone={draft.kind === "reply" ? "hold" : "accent"}>{draft.kind === "reply" ? "Reply, needs you" : "First email"}</Pill></div>
+      <div className="mb-1.5 flex items-center gap-2"><span className="font-semibold">{draft.company}</span><Pill tone={draft.kind === "reply" ? "hold" : "accent"}>{draft.kind === "reply" ? "Reply, needs you" : KIND_LABEL[draft.kind]}</Pill></div>
       {draft.summary && <p className="mb-1.5 text-[13px] text-muted">{draft.summary}</p>}
       <input aria-label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} className="field !rounded-b-none !bg-paper font-medium" />
       <textarea aria-label="Email body" value={body} onChange={(e) => setBody(e.target.value)} rows={9} className="field letter block resize-y !rounded-t-none !border-t-0 !text-[15px]" />
       <div className="mt-2 flex items-center gap-2">
         <Button variant="primary" disabled={busy} onClick={async () => {
           setBusy(true); setErr(null);
-          try { await post(`/api/drafts/${draft.id}/approve`, { subject, body, tags: [], note: "" }); await onDone(); } catch (e) { setErr((e as Error).message); setBusy(false); }
-        }}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}{edited ? "Send edited version" : "Send"}</Button>
+          try { await post(`/api/drafts/${draft.id}/approve`, { subject, body, tags: [], note: "" }); void refreshOutbox(); await onDone(); } catch (e) { setErr((e as Error).message); setBusy(false); }
+        }}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}{edited ? "Approve edited version" : "Approve"}</Button>
         {err && <span role="alert" className="text-[13px] text-stop">{err}</span>}
       </div>
     </div>

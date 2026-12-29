@@ -6,7 +6,7 @@ import { Button, post, toast } from "@/components/client";
 import type { Settings } from "@/lib/settings";
 
 const input = "field";
-const SECTIONS = [["sending", "Sending"], ["find", "Which companies"], ["score", "Scoring"], ["contact", "Who to contact"], ["replies", "Replies and calendar"], ["learning", "Learning"]] as const;
+const SECTIONS = [["sending", "Sending"], ["safety", "Email checks"], ["followups", "Follow-ups"], ["auto", "Background work"], ["find", "Which companies"], ["score", "Scoring"], ["contact", "Who to contact"], ["replies", "Replies and calendar"], ["learning", "Learning"]] as const;
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -15,6 +15,17 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
       <span className="min-w-0">{children}</span>
     </label>
   );
+}
+
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+/** A list you type: one per line, or separated by commas. Keeps the text as typed, so a new line or comma isn't swallowed. */
+function ListField({ value, onChange, lines }: { value: string[]; onChange: (v: string[]) => void; lines?: number }) {
+  const parse = (t: string) => t.split(lines ? "\n" : ",").map((x) => x.trim()).filter(Boolean);
+  const [text, setText] = useState(value.join(lines ? "\n" : ", "));
+  const low = (l: string[]) => l.map((x) => x.toLowerCase());
+  const shown = sameList(low(parse(text)), low(value)) ? text : value.join(lines ? "\n" : ", "); // changed from outside, for example by Discard
+  const edit = (t: string) => { setText(t); onChange(parse(t)); };
+  return lines ? <textarea className={input} rows={lines} value={shown} onChange={(e) => edit(e.target.value)} /> : <input className={input} value={shown} onChange={(e) => edit(e.target.value)} />;
 }
 
 function Toggle({ checked, onChange, disabled, text }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; text?: string }) {
@@ -88,7 +99,14 @@ export function SettingsForm({ initial, liveLocked }: { initial: Settings; liveL
           <Toggle checked={liveLocked || s.testMode} disabled={liveLocked} onChange={(v) => set("testMode", v)} text={liveLocked ? "Locked on" : s.testMode ? "On" : "Off: emails go to real prospects"} />
           {liveLocked && <span className="mt-1 block text-[13px] text-muted">Live sending is locked to protect your inbox. To unlock later, add LIVE_SENDING_ENABLED=true to outreach-settings.txt and restart.</span>}
         </Field>
-        <Field label="Daily send limit" hint="All emails the app sends in a day, test or real. Keeps a personal Gmail account safe.">
+        <Field label="Time to undo (seconds)" hint="How long an approved email waits before it leaves.">
+          <input className={`${input} !w-24`} type="number" min={0} max={600} value={s.undoSeconds} onChange={num("undoSeconds")} />
+        </Field>
+        <Field label="Send in their office hours" hint="Real first emails and follow-ups wait for a weekday morning or afternoon where the company is. Replies and tests go straight away.">
+          <Toggle checked={s.officeHoursOnly} onChange={(v) => set("officeHoursOnly", v)} />
+          {s.officeHoursOnly && <span className="mt-2 flex items-center gap-2"><input aria-label="First hour" className={`${input} !w-20`} type="number" min={0} max={23} value={s.sendHourStart} onChange={num("sendHourStart")} /> to <input aria-label="Last hour" className={`${input} !w-20`} type="number" min={1} max={24} value={s.sendHourEnd} onChange={num("sendHourEnd")} /></span>}
+        </Field>
+        <Field label="Daily send limit" hint="Emails a day from each mailbox, test or real. Keeps a personal Gmail account safe.">
           <input className={`${input} !w-24`} type="number" min={1} value={s.dailySendCap} onChange={num("dailySendCap")} />
         </Field>
         <Field label="Test inbox"><input className={input} type="email" value={s.testInbox} onChange={(e) => set("testInbox", e.target.value)} placeholder="you+test@gmail.com" /></Field>
@@ -97,10 +115,29 @@ export function SettingsForm({ initial, liveLocked }: { initial: Settings; liveL
         <Field label="What Sprinto does" hint="The drafting model only states what is written here."><textarea className={input} rows={3} value={s.productPitch} onChange={(e) => set("productPitch", e.target.value)} /></Field>
       </Section>
 
+      <Section id="safety" title="Email checks" sub="Checked by code when you approve, and again right before sending. An email that fails goes back to Review.">
+        <Field label="Opt-out line" hint="Added to every first email and follow-up. A reply saying no puts them on the never-contact list."><textarea className={input} rows={2} value={s.optOutLine} onChange={(e) => set("optOutLine", e.target.value)} /></Field>
+        <Field label="Banned phrases" hint="One per line"><ListField lines={6} value={s.bannedPhrases} onChange={(v) => set("bannedPhrases", v)} /></Field>
+        <Field label="Allowed link sites" hint="Comma-separated. Your Cal.com link is always allowed. One link per email."><ListField value={s.allowedLinkHosts} onChange={(v) => set("allowedLinkHosts", v)} /></Field>
+        <Field label="Longest first email (words)" hint="Without the signature. Replies may be 100 words longer."><input className={`${input} !w-24`} type="number" min={40} max={400} value={s.emailMaxWords} onChange={num("emailMaxWords")} /></Field>
+        <Field label="Pause when emails bounce" hint="Pauses all sending when this share of the last 14 days' emails bounced."><span className="flex flex-wrap items-center gap-2"><input aria-label="Percent" className={`${input} !w-20`} type="number" min={1} max={50} value={s.bounceStopPercent} onChange={num("bounceStopPercent")} /> % and at least <input aria-label="Number of bounces" className={`${input} !w-20`} type="number" min={1} max={50} value={s.bounceMinCount} onChange={num("bounceMinCount")} /> bounces</span></Field>
+      </Section>
+
+      <Section id="followups" title="Follow-ups" sub="Drafted when someone doesn't answer. Each one waits for your approval, like a first email.">
+        <Field label="Draft follow-ups"><Toggle checked={s.followUpsEnabled} onChange={(v) => set("followUpsEnabled", v)} /></Field>
+        <Field label="Working days to wait" hint="One number per follow-up. “3, 5” means the first after 3 days and the second 5 days later."><ListField value={s.followUpDays.map(String)} onChange={(v) => set("followUpDays", v.map(Number).filter((x) => x > 0))} /></Field>
+      </Section>
+
+      <Section id="auto" title="Background work" sub="What the app does by itself while it is open on your computer.">
+        <Field label="Work in the background" hint="Checks replies, works through the queue and drafts follow-ups. Approved emails go out either way."><Toggle checked={s.backgroundEnabled} onChange={(v) => set("backgroundEnabled", v)} /></Field>
+        <Field label="Look for new companies" hint="Once each weekday. Uses Tavily, Gemini and Hunter credits."><Toggle checked={s.backgroundDiscovery} onChange={(v) => set("backgroundDiscovery", v)} /></Field>
+        <Field label="Read job boards" hint="Looks for security and compliance roles on Greenhouse, Lever, Ashby and Workable. Free."><Toggle checked={s.jobBoardsEnabled} onChange={(v) => set("jobBoardsEnabled", v)} /></Field>
+      </Section>
+
       <Section id="find" title="Which companies to look at" sub="Rubric 1. Applied to funding news before any research is spent.">
-        <Field label="Funding stages" hint="Comma-separated"><input className={input} value={s.allowedStages.join(", ")} onChange={(e) => set("allowedStages", e.target.value.split(",").map((x) => x.trim()).filter(Boolean))} /></Field>
+        <Field label="Funding stages" hint="Comma-separated"><ListField value={s.allowedStages} onChange={(v) => set("allowedStages", v)} /></Field>
         <Field label="Funded within (months)"><input className={`${input} !w-28`} type="number" value={s.fundingRecencyMonths} onChange={num("fundingRecencyMonths")} /></Field>
-        <Field label="News searches" hint="One per line. Run against the last N days of news."><textarea className={input} rows={5} value={s.discoveryQueries.join("\n")} onChange={(e) => set("discoveryQueries", e.target.value.split("\n").map((x) => x.trim()).filter(Boolean))} /></Field>
+        <Field label="News searches" hint="One per line. Run against the last N days of news."><ListField lines={5} value={s.discoveryQueries} onChange={(v) => set("discoveryQueries", v)} /></Field>
         <Field label="Also read free news feeds" hint="Google News and TechCrunch funding feeds, alongside Tavily. No credits used.">
           <Toggle checked={s.rssEnabled} onChange={(v) => set("rssEnabled", v)} />
         </Field>
@@ -122,13 +159,13 @@ export function SettingsForm({ initial, liveLocked }: { initial: Settings; liveL
       <Section id="contact" title="Who to contact" sub="Rubric 3. Public sources only (Hunter.io). Never goes below the ladder.">
         {s.ladder.map((r, i) => (
           <Field key={r.rung} label={`Choice ${r.rung}: ${r.label}`} hint="Title keywords, comma-separated">
-            <input className={input} value={r.patterns.join(", ")} onChange={(e) => set("ladder", s.ladder.map((x, j) => (j === i ? { ...x, patterns: e.target.value.split(",").map((p) => p.trim().toLowerCase()).filter(Boolean) } : x)))} />
+            <ListField value={r.patterns} onChange={(v) => set("ladder", s.ladder.map((x, j) => (j === i ? { ...x, patterns: v.map((p) => p.toLowerCase()) } : x)))} />
           </Field>
         ))}
         <Field label="Company size (people)" hint="Close misses are accepted. Far outside is dropped."><span className="flex items-center gap-2"><input className={`${input} !w-20`} type="number" value={s.sizeMin} onChange={num("sizeMin")} /> to <input className={`${input} !w-20`} type="number" value={s.sizeMax} onChange={num("sizeMax")} /></span></Field>
         <Field label="Early-stage headcount" hint="Below this, go to CTO or Founder first."><input className={`${input} !w-28`} type="number" value={s.earlyStageHeadcount} onChange={num("earlyStageHeadcount")} /></Field>
         <Field label="Never contact" hint="Competitors and excluded companies. One per line: a domain (vanta.com) or an exact company name.">
-          <textarea className={input} rows={5} value={s.blockedCompanies.join("\n")} onChange={(e) => set("blockedCompanies", e.target.value.split("\n").map((x) => x.trim()).filter(Boolean))} />
+          <ListField lines={5} value={s.blockedCompanies} onChange={(v) => set("blockedCompanies", v)} />
         </Field>
         <Field label="Verify emails with Hunter"><Toggle checked={s.verifyEmails} onChange={(v) => set("verifyEmails", v)} /></Field>
         <Field label="Check Zoho CRM before drafting" hint="Never email customers, open deals, or anyone contacted recently."><Toggle checked={s.crmCheck} onChange={(v) => set("crmCheck", v)} /></Field>

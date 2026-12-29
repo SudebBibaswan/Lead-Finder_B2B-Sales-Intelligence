@@ -7,6 +7,8 @@ import { draftOutreach } from "./draft";
 import { discover } from "./discover";
 import { alert } from "../integrations/resend";
 import { pollReplies } from "../agent/replies";
+import { sendDue } from "./outbox";
+import { draftDueFollowUps } from "./followups";
 
 const ACTIVE = ["discovered", "scored", "contact_found"];
 
@@ -96,9 +98,13 @@ export async function runDiscovery(kind = "discover") {
 export async function dailyRun() {
   const d = await runDiscovery("cron");
   const t = await tick(200_000);
-  let replies = { newMessages: 0 };
+  let replies: { newMessages: number } = { newMessages: 0 };
   try { replies = await pollReplies(); } catch { /* google not connected */ }
+  let sent = {};
+  try { sent = await sendDue(); } catch { /* tried again next time */ }
+  let followUps = {};
+  try { followUps = await draftDueFollowUps(); } catch { /* tried again next time */ }
   let meetings = { checked: false, booked: 0 };
   try { meetings = await syncCalBookings(); } catch { /* cal not set up */ }
-  return { discovery: d.stats, tick: t, replies, meetings };
+  return { discovery: d.stats, tick: t, replies, sent, followUps, meetings };
 }

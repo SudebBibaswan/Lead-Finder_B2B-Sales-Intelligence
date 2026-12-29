@@ -3,9 +3,12 @@
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Building2, Ellipsis, Inbox, LayoutGrid, LineChart, ListChecks, MessagesSquare, Moon, Radio, Search, Settings, Sun } from "lucide-react";
+import { Building2, Ellipsis, Inbox, LayoutGrid, LineChart, ListChecks, ListTodo, MessagesSquare, Pause, Play, Radio, Search, Settings } from "lucide-react";
 import clsx from "clsx";
 import { StatusPill } from "./ui";
+import { Toaster } from "./client";
+import { ThemePicker } from "./theme";
+import { UndoBars, sendTime, useOutbox } from "./outbox";
 
 type Item = { href: string; label: string; short?: string; icon: typeof Search; countKey?: "review" | "attention"; hint?: string };
 const WORK: Item[] = [
@@ -18,15 +21,16 @@ const MORE: Item[] = [
   { href: "/live", label: "Live", icon: Radio },
   { href: "/learning", label: "Learning", icon: LineChart },
   { href: "/tests", label: "Tests", icon: ListChecks },
+  { href: "/setup", label: "Setup", icon: ListTodo },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
-const isActive = (path: string, href: string) => (href === "/" ? path === "/" : path.startsWith(href));
+const isActive = (path: string, href: string) => (href === "/" ? path === "/" : path === href || path.startsWith(`${href}/`));
 
 function Logo() {
   return (
     <Link href="/" className="flex items-center gap-2.5 rounded-[8px]">
       <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden><rect width="26" height="26" rx="7" className="fill-accent" /><rect x="6" y="14.5" width="14" height="5" rx="1" className="fill-[#ffd873]" /><path d="M6 11h14M6 7h9" className="stroke-on-accent" strokeWidth="2" strokeLinecap="round" /></svg>
-      <span className="text-[15px] font-semibold tracking-[-0.01em]">Outreach <span className="font-normal text-muted">for Sprinto</span></span>
+      <span className="text-[15px] font-semibold tracking-[-0.01em]">Outreach <span className="font-normal text-muted max-[400px]:hidden">for Sprinto</span></span>
     </Link>
   );
 }
@@ -57,22 +61,26 @@ function SendMode({ testMode, demoInbox }: { testMode: boolean; demoInbox?: stri
   );
 }
 
-function ThemeToggle({ className }: { className?: string }) {
-  const [dark, setDark] = useState(false);
-  useEffect(() => setDark(document.documentElement.dataset.theme === "dark"), []);
-  const Icon = dark ? Sun : Moon;
+/** On every page: one press stops every email, including the ones already approved. */
+function PauseButton({ className, short }: { className?: string; short?: boolean }) {
+  const { pause, setPaused, busy } = useOutbox();
+  const Icon = pause.paused ? Play : Pause;
   return (
-    <button
-      onClick={() => {
-        const next = !dark;
-        setDark(next);
-        if (next) document.documentElement.dataset.theme = "dark"; else delete document.documentElement.dataset.theme;
-        try { localStorage.setItem("theme", next ? "dark" : "light"); } catch { /* private window: applies until reload */ }
-      }}
-      className={className}
-    >
-      <Icon className="size-[17px]" strokeWidth={1.8} aria-hidden />{dark ? "Light theme" : "Dark theme"}
+    <button disabled={busy === "pause"} onClick={() => setPaused(!pause.paused)} className={clsx("flex items-center gap-2 rounded-[8px] border font-medium whitespace-nowrap transition-colors duration-150 disabled:opacity-60", pause.paused ? "border-accent bg-accent text-on-accent hover:bg-accent-hover" : "border-stop/40 bg-surface text-stop hover:bg-stop-soft", className)}>
+      <Icon className="size-4 shrink-0" aria-hidden />
+      {pause.paused ? (short ? "Resume" : "Resume sending") : short ? <>Pause<span className="sr-only"> all sending</span></> : "Pause all sending"}
     </button>
+  );
+}
+
+function PausedBanner() {
+  const { pause, items, timezone } = useOutbox();
+  if (!pause.paused) return null;
+  const n = items.filter((i) => i.status === "approved").length;
+  return (
+    <div role="alert" className="mb-5 rounded-[10px] border border-stop/25 bg-stop-soft px-4 py-3 text-[14px] text-stop [overflow-wrap:anywhere]">
+      <b className="font-semibold">Sending is paused.</b> {pause.reason && `${pause.reason.replace(/\.$/, "")}${pause.at ? `, ${sendTime(pause.at, timezone)}` : ""}. `}{n ? `${n} approved email${n === 1 ? " is" : "s are"} waiting and will go out after you resume.` : "You can still review and approve."}
+    </div>
   );
 }
 
@@ -176,8 +184,9 @@ export function Shell({ counts, testMode, demoInbox, who, children }: { counts: 
           {MORE.map((i) => <SideLink key={i.href} item={i} active={isActive(path, i.href)} count={0} />)}
         </nav>
         <div className="mt-auto flex flex-col gap-2 pt-6">
+          <PauseButton className="h-9 justify-center px-2.5 text-[14px]" />
           <SendMode testMode={testMode} demoInbox={demoInbox} />
-          <ThemeToggle className="flex h-9 items-center gap-2.5 rounded-[8px] px-2.5 text-[14px] text-muted hover:bg-sunken hover:text-ink" />
+          <ThemePicker />
           <p className="truncate px-2.5 text-[12.5px] text-faint" title={who}>{who}</p>
         </div>
       </aside>
@@ -185,10 +194,13 @@ export function Shell({ counts, testMode, demoInbox, who, children }: { counts: 
       <div className="min-w-0">
         <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-line bg-paper px-4 md:hidden">
           <Logo />
-          <button aria-label="Search" onClick={openJump} className="-mr-2 grid size-11 place-items-center rounded-[8px] text-muted"><Search className="size-5" aria-hidden /></button>
+          <span className="flex items-center gap-1">
+            <PauseButton short className="h-9 px-3 text-[13px]" />
+            <button aria-label="Search" onClick={openJump} className="-mr-2 grid size-11 place-items-center rounded-[8px] text-muted"><Search className="size-5" aria-hidden /></button>
+          </span>
         </header>
         <main id="main" tabIndex={-1} className="px-4 pt-5 pb-28 outline-none md:px-8 md:pt-8 md:pb-12 xl:px-10">
-          <div className="mx-auto max-w-[1280px]">{children}</div>
+          <div className="mx-auto max-w-[1280px]"><PausedBanner />{children}</div>
         </main>
       </div>
 
@@ -210,12 +222,13 @@ export function Shell({ counts, testMode, demoInbox, who, children }: { counts: 
       <dialog ref={more} aria-label="More" onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }} className="mx-0 mt-auto mb-0 w-full max-w-none rounded-t-[18px] bg-surface text-ink">
         <div className="flex flex-col gap-1 p-4 pb-[max(16px,env(safe-area-inset-bottom))]">
           {MORE.map((i) => <Link key={i.href} href={i.href} className={clsx("flex h-12 items-center gap-3 rounded-[8px] px-3 text-[16px]", isActive(path, i.href) && "bg-accent-soft font-medium text-accent")}><i.icon className="size-5 text-muted" strokeWidth={1.8} aria-hidden />{i.label}</Link>)}
-          <ThemeToggle className="flex h-12 items-center gap-3 rounded-[8px] px-3 text-[16px]" />
+          <div className="mt-2"><ThemePicker big /></div>
           <div className="mt-2"><SendMode testMode={testMode} demoInbox={demoInbox} /></div>
           <button onClick={() => more.current?.close()} className="mt-2 h-11 rounded-[8px] border border-line-strong text-[15px] font-medium">Close</button>
         </div>
       </dialog>
       <JumpDialog dialog={jump} opened={opened} />
+      <Toaster><UndoBars /></Toaster>
     </div>
   );
 }

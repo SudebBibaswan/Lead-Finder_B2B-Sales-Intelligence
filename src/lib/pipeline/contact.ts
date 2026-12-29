@@ -36,6 +36,10 @@ export async function findContact(companyId: string) {
   if (!c) throw new Error("company not found");
   await db().from("companies").update({ status: "finding_contact" }).eq("id", companyId);
 
+  // A contact you gave us (CSV or by hand) is used as it is. Hunter is only asked whether the address works.
+  const { data: given } = await db().from("contacts").select("*").eq("company_id", companyId).eq("is_primary", true).in("verification", ["imported", "manual"]).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (given?.email) return givenContact(c, given, s);
+
   const res = await domainSearch(c.domain, { companyId });
   const headcount = c.headcount_estimate ?? headcountFromHunter(res.headcount);
   const size = sizeVerdict(c.headcount_estimate ?? sizeFromBand(res.headcount, s.sizeMin, s.sizeMax), s.sizeMin, s.sizeMax);
@@ -87,24 +91,46 @@ export async function findContact(companyId: string) {
     return;
   }
 
-  // ---- CRM sync on qualify ----
+  await syncToCrm(c, { id: contact!.id, email: chosen.e.value, first_name: chosen.e.first_name, last_name: chosen.e.last_name, position: chosen.e.position });
+  await db().from("companies").update({ status: "contact_found", headcount_estimate: headcount, status_reason: null }).eq("id", companyId);
+}
+
+type Person = { id: string; email: string; first_name: string | null; last_name: string | null; position: string | null; verification?: string | null };
+
+async function givenContact(c: { id: string; name: string; domain: string; score: number; tier: string; signals: unknown[]; crm_account_id: string | null }, p: Person, s: Settings) {
+  const block = await hardRules(c.domain, p.email, s, c.id);
+  if (block) { await db().from("companies").update({ status: "blocked", status_reason: block }).eq("id", c.id); return; }
+  if (s.verifyEmails && p.verification === "imported") {
+    let status = "imported";
+    try { status = (await verifyEmail(p.email, { companyId: c.id })).status; } catch { /* not checked: Review shows it as imported */ }
+    if (status !== "imported") await db().from("contacts").update({ verification: status }).eq("id", p.id);
+    if (status === "invalid" || status === "disposable") {
+      await db().from("companies").update({ status: "needs_triage", status_reason: `${p.email} from your import doesn't accept email. Add another contact.` }).eq("id", c.id);
+      return;
+    }
+  }
+  await syncToCrm(c, p);
+  await db().from("companies").update({ status: "contact_found", status_reason: null }).eq("id", c.id);
+}
+
+/** Puts a qualified company and its contact in the CRM. A failure is queued, never lost. */
+async function syncToCrm(c: { id: string; name: string; domain: string; score: number; tier: string; signals: unknown[]; crm_account_id: string | null }, p: Person) {
+  const companyId = c.id;
   if ((await crmConfigured())) {
     try {
       const crmAccount = await upsertCompany(c.domain, {
         name: c.name, icp_score: c.score, icp_tier: c.tier, outreach_status: "qualified",
-        evidence_summary: (c.signals || []).map((x: { label: string; points: number; reason: string }) => `${x.label}: ${x.points} — ${x.reason}`).join("\n"),
+        evidence_summary: ((c.signals || []) as { label: string; points: number; reason: string }[]).map((x) => `${x.label}: ${x.points} — ${x.reason}`).join("\n"),
       }, c.crm_account_id, { companyId });
       const crmContact = await upsertContact(
-        { email: chosen.e.value, firstname: chosen.e.first_name, lastname: chosen.e.last_name, jobtitle: chosen.e.position },
+        { email: p.email, firstname: p.first_name, lastname: p.last_name, jobtitle: p.position },
         crmAccount, { companyId });
       await db().from("companies").update({ crm_account_id: crmAccount }).eq("id", companyId);
-      await db().from("contacts").update({ crm_contact_id: crmContact }).eq("id", contact!.id);
+      await db().from("contacts").update({ crm_contact_id: crmContact }).eq("id", p.id);
     } catch (e) {
-      await db().from("crm_pending").insert({ company_id: companyId, action: "upsert_company_contact", payload: { contactId: contact!.id }, last_error: String(e).slice(0, 300) });
+      await db().from("crm_pending").insert({ company_id: companyId, action: "upsert_company_contact", payload: { contactId: p.id }, last_error: String(e).slice(0, 300) });
     }
   }
-
-  await db().from("companies").update({ status: "contact_found", headcount_estimate: headcount, status_reason: null }).eq("id", companyId);
 }
 
 export async function hardRules(domain: string, email: string, s: Settings, companyId: string): Promise<string | null> {

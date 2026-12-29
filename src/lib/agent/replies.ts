@@ -1,9 +1,11 @@
 import "server-only";
 import { db } from "../db";
-import { gmailListFrom, gmailMessage, googleStatus, gmailThread, readRepliesEnabled } from "../integrations/google";
+import { gmailListFrom, gmailMessage, googleStatus, gmailThread, mailboxes, readRepliesEnabled } from "../integrations/google";
 import { runReplyAgent } from "./graph";
 import { updateCrm } from "./tools";
-import { autoSendReply } from "../pipeline/review";
+import { autoSendReply, cancelWaiting } from "../pipeline/outbox";
+import { recordBounce } from "./bounces";
+import { isBounceSender } from "./bounce-rules";
 import { demoOn, getSettings } from "../settings";
 import type { AgentState } from "../types";
 
@@ -31,6 +33,7 @@ export async function processInbound(threadId: string, a: { body: string; from: 
     if (/duplicate/i.test(error.message)) return null;
     throw new Error(error.message);
   }
+  await cancelWaiting(threadId); // whatever was waiting to go out no longer answers them
   await db().from("companies").update({ status: "replied" }).eq("id", thread.company_id).in("status", ["sent", "replied"]);
   return handleMessage(msg.id);
 }
@@ -159,34 +162,60 @@ export async function syncDemoReplies() {
   return { on: true, newMessages, errors, unmatched: unmatched.size };
 }
 
-/** Poll Gmail for new replies on every live thread. */
+/** Delivery reports that match nothing we sent, remembered so they aren't opened on every check. */
+const notOurs = new Set<string>();
+
+/** Bounces often arrive as their own conversation, so they are looked up by sender. */
+async function pollBounces(mailbox: string) {
+  let bounced = 0;
+  const listed = (await gmailListFrom("mailer-daemon", 5, mailbox)).filter((m) => !notOurs.has(m.id));
+  if (!listed.length) return 0;
+  const { data: known } = await db().from("messages").select("gmail_message_id").in("gmail_message_id", listed.map((m) => m.id));
+  const seen = new Set((known || []).map((k) => k.gmail_message_id));
+  for (const { id } of listed.filter((m) => !seen.has(m.id)).slice(0, 20)) {
+    const m = await gmailMessage(id, mailbox);
+    const { data: t } = await db().from("threads").select("id").eq("gmail_thread_id", m.threadId).limit(1).maybeSingle();
+    if ((await recordBounce(m, t?.id)) === "bounced") bounced++;
+    else notOurs.add(id);
+  }
+  return bounced;
+}
+
+/** Look in Gmail for new replies and bounces on every conversation of the last 90 days. */
 export async function pollReplies() {
   if (demoOn(await getSettings())) return syncDemoReplies();
   if (!readRepliesEnabled()) throw new Error("Reading replies is off, so the app never opens your inbox. Use \"Test the agent with a pretend reply\" on a conversation, or set GOOGLE_READ_REPLIES=true and reconnect Google.");
-  const st = await googleStatus();
-  if (!st.connected) throw new Error("Google is not connected.");
-  const me = (st.email || "").toLowerCase();
-  const { data: threads } = await db().from("threads").select("id, gmail_thread_id").not("gmail_thread_id", "is", null);
-  let newMessages = 0;
-  const outcomes: string[] = [];
+  const boxes = (await mailboxes()).filter((m) => m.connected && m.email);
+  if (!boxes.length) throw new Error("Google is not connected.");
+  const mine = boxes.map((b) => b.email.toLowerCase());
+  const { data: threads, error } = await db().from("threads").select("id, gmail_thread_id, mailbox").not("gmail_thread_id", "is", null).gte("last_message_at", new Date(Date.now() - 90 * 86400_000).toISOString());
+  if (error) throw new Error(error.message);
+  let newMessages = 0, bounced = 0;
+  const outcomes: string[] = [], failed: string[] = [];
+  for (const b of boxes) bounced += await pollBounces(b.email);
   for (const t of threads || []) {
+    const mailbox = (t.mailbox as string | null) || boxes[0].email;
     try {
-      const msgs = await gmailThread(t.gmail_thread_id!, { threadId: t.id });
+      const msgs = await gmailThread(t.gmail_thread_id!, { threadId: t.id }, mailbox);
       const { data: known } = await db().from("messages").select("gmail_message_id").eq("thread_id", t.id);
       const seen = new Set((known || []).map((k) => k.gmail_message_id));
       for (const m of msgs) {
-        if (seen.has(m.id)) continue;
-        if (m.from.toLowerCase().includes(me)) {
+        if (seen.has(m.id) || notOurs.has(m.id)) continue;
+        if (mine.some((me) => m.from.toLowerCase().includes(me))) {
           // our own outbound copy; record so we skip it next time
-          await db().from("messages").upsert({ thread_id: t.id, direction: "outbound", from_email: me, body: m.text || "(sent)", gmail_message_id: m.id, rfc_message_id: m.messageIdHeader, processed: true }, { onConflict: "gmail_message_id" });
+          await db().from("messages").upsert({ thread_id: t.id, direction: "outbound", from_email: mailbox, body: m.text || "(sent)", gmail_message_id: m.id, rfc_message_id: m.messageIdHeader, processed: true }, { onConflict: "gmail_message_id" });
           continue;
         }
+        // A delivery report is not an answer from the prospect.
+        if (isBounceSender(m.from)) { if ((await recordBounce(m, t.id)) === "bounced") bounced++; else notOurs.add(m.id); continue; }
         const r = await processInbound(t.id, { body: m.text, from: m.from, gmailId: m.id, rfcId: m.messageIdHeader, at: m.date });
         if (r) { newMessages++; outcomes.push(r.outcome); }
       }
     } catch (e) {
+      if (/^PermanentError|Google 404/.test(String((e as Error)?.message || e))) continue; // deleted in Gmail
+      failed.push(t.id);
       console.error("poll thread failed", t.id, e);
     }
   }
-  return { newMessages, outcomes };
+  return { newMessages, outcomes, bounced, failed };
 }

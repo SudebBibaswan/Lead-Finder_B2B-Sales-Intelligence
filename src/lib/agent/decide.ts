@@ -25,11 +25,14 @@ const INTENTS: Intent[] = ["interested", "proposed_time", "not_interested", "que
 /** A clear request to be left alone. Checked in code so the model can't miss it. */
 const REMOVE = /\b(unsubscribe|(?:please |kindly )?remove (?:me|us|my|our)\b|take (?:me|us) off|stop (?:emailing|contacting|messaging|mailing)|do ?n[o']t (?:email|contact|message|write to) (?:me|us)|opt (?:me |us )?out)\b/i;
 
+/** The short answers our opt-out line asks for ("no thanks"), when that is all they wrote. */
+const SHORT_NO = /^\W*(?:hi|hello|hey)?\W*(?:no,? thanks?(?: you)?|not interested|stop|pass|unsubscribe|remove)\W*(?:thanks?(?: you)?|please|sorry)?\W*$/i;
+
 /** Cleans up what the model returned: known intent, a real date, and a quote that is really in the reply. */
 export function normalise(raw: Partial<Classification> | null | undefined, inbound: string): Classification {
   const c = raw || {};
   let intent = (INTENTS.includes(c.intent as Intent) ? c.intent : "ambiguous") as Intent;
-  if (REMOVE.test(inbound)) intent = "unsubscribe";
+  if (REMOVE.test(inbound) || SHORT_NO.test(inbound.trim().split(/\n\s*\n/)[0])) intent = "unsubscribe";
   const at = c.proposed_time_iso && !isNaN(Date.parse(c.proposed_time_iso)) ? new Date(c.proposed_time_iso).toISOString() : null;
   if (intent === "interested" && at) intent = "proposed_time";
   const flat = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
